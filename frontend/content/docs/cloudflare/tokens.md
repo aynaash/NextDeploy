@@ -116,14 +116,17 @@ Store the token encrypted in your OS keychain:
 nextdeploy creds set --provider cloudflare
 ```
 
+### Checked before the build
+Right after the Cloudflare login, before `next build`, `ship` checks that the token can do what `nextdeploy.yml` needs: one cheap read each for Workers Scripts and R2 (every deploy), D1 and KV (when you bind or declare them), and the zone of `app.domain` on a production deploy. If the token can read its own permissions, it also checks Zone → Cache Purge, unless `cache_purge.strategy` is `none`. Each missing permission is named with the setting that needs it, and the deploy stops with `stage: "preflight"`. A check that fails for another reason (a 5xx, the network) is only a warning.
+
 ### Keep the token out of the Worker
-The deploy token is for deploys. The running Worker never needs it, and if it's one of the app's secrets, code in the app (or anyone who gets the app to run code) can change your account with it. When a secret pushed to the Worker holds the exact value of the token or R2 secret key the deploy is using, whatever it's called, `ship` warns:
+The deploy token is for deploys. The running Worker never needs it, and if it's one of the app's secrets, code in the app (or anyone who gets the app to run code) can change your account with it. When a secret pushed to the Worker holds the exact value of the token or R2 secret key the deploy is using, whatever it's called, `ship` warns right after the Cloudflare login, before the build. It compares the values in memory and never prints them:
 
 ```
 WARN Worker secret MY_CF_COPY holds this deploy's Cloudflare credential, so the running app could change your account. ...
 ```
 
-Remove it from the app's secrets and keep the token for deploys only, in the shell, in CI, or with `nextdeploy creds set cloudflare`.
+Remove it from the app's secrets and keep the token for deploys only, in the shell, in CI, or with `nextdeploy creds set --provider cloudflare`. If the app does call the Cloudflare API, give it its own token with only the permissions it uses. The deploy still pushes the secret after the warning. Removing it from the app's secrets doesn't remove it from the Worker: run `nextdeploy secrets unset <NAME>` (see [Secrets you stop pushing](/docs/secrets/doppler#secrets-you-stop-pushing)).
 
 ---
 

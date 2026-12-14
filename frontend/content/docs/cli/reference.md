@@ -177,6 +177,34 @@ nextdeploy ship [flags]
 - `--allow-partial`: With `--all`. Skip servers that are unreachable when the deploy starts instead of refusing. They're listed in the output and keep their old release.
 - `--verbose` / `-v`: Print the detail behind each step and finding: each prerendered page queued for upload, esbuild warnings, the files that import each stubbed Node built-in, the Caddy preview, and step timings. Without it, ship prints one line per step and one grouped line per finding (for example `Node built-ins workerd doesn't provide were stubbed ...: os (12 files)`), and ends by repeating every warning and error. `--json` reports every finding either way.
 
+#### Dry run (Cloudflare)
+
+`nextdeploy ship --dry-run` runs the preflight, the build and the Worker bundle like a ship, then diffs the result against what is live instead of deploying:
+
+- **Secrets**, names only: added, stale (on the Worker but not in this deploy: kept, or deleted when `delete_stale_secrets` is set) and unchanged.
+- **Bindings, cron triggers, custom domains and routes**: added, removed and unchanged. The upload replaces bindings and a `triggers` block replaces the cron schedule; ship never removes a domain or route.
+- **D1 migrations** not yet applied, and the declared resources ship would create or update (as in `nextdeploy plan`).
+- **R2 assets** to upload (the same content check ship makes before each upload) and old releases it would prune.
+- **Worker bundle** size next to the live script's, and whether its deploy hash matches the live Worker (then ship skips the upload).
+
+It only reads. The provider is made read-only before it logs in: every request it would send that isn't a read is refused before it leaves the machine, and a refused request fails the dry run. The one exception is a single `SELECT` on D1 to read the migrations table. Remote state sync is skipped. When something can't be read (a missing permission, or R2 credentials that ship would mint from `R2_PARENT_ACCESS_KEY_ID`), that part says so; it is never shown as unchanged.
+
+With `--json` the report has `status: "planned"`, `dry_run: true` and the diff under `plan`. A VPS or AWS target fails right away with `not supported for provider <name> yet` and nothing is built or changed.
+
+```text
+Secrets (names only)
+  + STRIPE_KEY
+  - OLD_TOKEN  (kept: ship leaves it in place)
+  = 12 unchanged
+D1 migrations
+  + main: 1 pending: 0003_orders.sql
+R2 assets
+  + 14 to upload, = 1203 unchanged, of 1217; release 9f2c4e1a7b3d
+Worker bundle
+  2345 KB (612 KB gzip), live 2300 KB (+45 KB)
+  ~ new deploy hash 4be0c19d2f6a: ship uploads the Worker
+```
+
 #### Uploading the release (VPS)
 
 The release tarball goes to each server over SFTP with many writes in flight at once, so a long round trip doesn't cap the speed. Every 5 seconds ship prints how far it got:
@@ -209,7 +237,7 @@ A server whose SSH host key doesn't match `~/.ssh/known_hosts` is refused with `
 }
 ```
 
-`status` is `success` or `failed`. On failure, `stage` says where it stopped: `config`, `preflight` (credentials and secrets, checked before the build), `build`, `deploy`, `connect`, `upload`, `activate` or `verify`. The full build or deploy output is on stderr.
+`status` is `success` or `failed`. On failure, `stage` says where it stopped: `config`, `preflight` (credentials, the token's permissions for what the config uses, and secrets, checked right after login and before the build), `build`, `deploy`, `connect`, `upload`, `activate` or `verify`. The full build or deploy output is on stderr.
 
 `warnings` lists every warning and error the run logged, first line only and never shortened, each once (for example a failed cache purge or an outdated `compatibility_date`). It is the same with or without `-v`. Without `--json`, the same list is printed at the end of the run so it doesn't get lost in the log above; there, lines over 240 characters are shortened.
 

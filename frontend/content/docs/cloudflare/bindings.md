@@ -73,7 +73,7 @@ Credentials come from the `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` envir
 ## Bindings NextDeploy adds for you
 
 - **`ASSETS` (R2):** created and bound for your static assets, prerendered `.html`/`.rsc` pages, and `CloudflareCacheHandler` L2 storage, unless you declare your own `ASSETS` binding. It is created in `workers_assets` mode too, because the Worker reads pages from it.
-- **`secret_text` bindings:** runtime secrets from `.env`, Doppler, or other secret providers are folded into the Worker upload and copied onto `process.env`. If two bindings share a name (say an `.env` key collides with `ASSETS` or `DB`), the deploy fails before upload.
+- **`secret_text` bindings:** runtime secrets from Doppler, `secrets.files`, the managed store, or a root `.env` when it is the only source ([details](/docs/secrets/overview#where-ship-gets-the-secrets-it-pushes)) are folded into the Worker upload and copied onto `process.env`. If two bindings share a name (say an `.env` key collides with `ASSETS` or `DB`), the deploy fails before upload.
 
 ## Reading bindings with generated TypeScript types (`nextdeploy types`)
 

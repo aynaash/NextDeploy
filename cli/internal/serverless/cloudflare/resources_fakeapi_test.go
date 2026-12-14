@@ -124,6 +124,10 @@ func newOfflineCFTestProvider() *CloudflareProvider {
 		fullAssetSync:       false,
 		stubSmokePaths:      nil,
 		pendingSecrets:      nil,
+
+		staleSecretsChecked:  false,
+		staleSecretsToDelete: nil,
+		readOnly:             nil,
 	}
 }
 

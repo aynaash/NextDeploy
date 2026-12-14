@@ -88,6 +88,17 @@ type CloudflareProvider struct {
 	// Standalone rotation paths (SetSecret/UnsetSecret) still use the
 	// per-secret API and bypass this stash.
 	pendingSecrets map[string]string
+
+	// staleSecretsChecked is set once checkStaleSecrets has compared the
+	// pushed set with the live Worker (in the preflight, or in DeployCompute).
+	staleSecretsChecked bool
+	// staleSecretsToDelete are the live secrets delete_stale_secrets removes
+	// after the upload.
+	staleSecretsToDelete []string
+
+	// readOnly, set by EnableDryRun, is the transport every client of a
+	// dry-run provider sends through: reads go out, writes are refused.
+	readOnly *readOnlyTransport
 }
 
 // Compile-time check that CloudflareProvider satisfies the provider contract.
@@ -127,6 +138,10 @@ func NewCloudflareProvider() *CloudflareProvider {
 		fullAssetSync:       false,
 		stubSmokePaths:      nil,
 		pendingSecrets:      nil,
+
+		staleSecretsChecked:  false,
+		staleSecretsToDelete: nil,
+		readOnly:             nil,
 	}
 }
 
@@ -210,7 +225,7 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 	p.r2SecretKey = creds.r2SecretKey
 	p.r2ParentKeyID = creds.r2ParentKeyID
 
-	p.cf, p.cfUpload = newCloudflareClients(creds.apiToken)
+	p.cf, p.cfUpload = p.newCloudflareClients(creds.apiToken)
 
 	err := p.verifyToken(ctx)
 	if err != nil {
@@ -228,7 +243,7 @@ func (p *CloudflareProvider) Initialize(ctx context.Context, cfg *config.NextDep
 	// Otherwise the s3 client is built lazily in DeployStatic, after we
 	// mint short-lived creds from the parent key.
 	if p.r2AccessKey != "" && p.r2SecretKey != "" {
-		p.r2s3 = newR2S3Client(p.accountID, p.r2AccessKey, p.r2SecretKey, "")
+		p.r2s3 = p.guardR2(newR2S3Client(p.accountID, p.r2AccessKey, p.r2SecretKey, ""))
 	}
 
 	p.log.Info("Cloudflare session initialized (account: %s)", p.accountID)
@@ -294,6 +309,15 @@ func (p *CloudflareProvider) DeployCompute(
 		return nil
 	}
 
+	// ship's preflight checked the secret set before the build. A deploy that
+	// skipped it checks here, still before the slow bundle build.
+	if !p.staleSecretsChecked {
+		err := p.checkStaleSecrets(ctx, cfg, p.pendingSecrets)
+		if err != nil {
+			return err
+		}
+	}
+
 	p.log.Info("Adapting Next.js standalone build for Cloudflare Workers...")
 
 	standaloneDir, cleanup, err := resolveStandaloneDir(pkg, meta, p.log)
@@ -310,11 +334,6 @@ func (p *CloudflareProvider) DeployCompute(
 	workerName := p.getWorkerName(cfg)
 	cfBlock := providerCloudflareBlock(cfg)
 	bundle.wasmPaths = companionWasmPaths(cfBlock, bundle.path)
-
-	err = p.guardAgainstSecretWipe(ctx, cfg.App.Name, cfBlock)
-	if err != nil {
-		return err
-	}
 
 	scriptMeta, deployHash, err := p.prepareScriptMetadata(ctx, cfBlock, p.getBucketName(cfg), bundle.sum, meta)
 	if err != nil {
@@ -353,10 +372,9 @@ func (p *CloudflareProvider) UpdateSecrets(_ context.Context, _ string, secrets 
 	p.pendingSecrets = staged
 	p.log.Info("Staged %d secrets to fold into the next Worker upload", len(staged))
 
-	for _, name := range p.deployCredentialSecrets(staged) {
-		p.log.Warn("Worker secret %s holds this deploy's Cloudflare credential, so the running app could "+
-			"change your account. The Worker doesn't need it: drop it from the app's secrets and keep it "+
-			"for deploys only with `nextdeploy creds set cloudflare`.", name)
+	// The preflight already warned about this set, before the build.
+	if !p.staleSecretsChecked {
+		p.warnDeployCredentialSecrets(staged)
 	}
 
 	return nil

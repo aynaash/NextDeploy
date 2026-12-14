@@ -96,7 +96,7 @@ func (p *CloudflareProvider) uploadWorkersStaticAssets(
 	assets []packaging.S3Asset,
 ) (string, error) {
 	uploader := &workersAssetsUploader{
-		httpClient:  &http.Client{Timeout: workersAssetsUploadTimeout},
+		httpClient:  p.httpClient(workersAssetsUploadTimeout),
 		uploadURL:   fmt.Sprintf(workersAssetsUploadURLFormat, p.accountID),
 		hashToAsset: nil,
 	}

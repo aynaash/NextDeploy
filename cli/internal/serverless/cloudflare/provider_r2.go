@@ -457,14 +457,14 @@ func (p *CloudflareProvider) ensureR2Client(ctx context.Context, bucketName stri
 			return fmt.Errorf("R2 temp credential minting failed: %w", err)
 		}
 
-		p.r2s3 = newR2S3Client(p.accountID, creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken)
+		p.r2s3 = p.guardR2(newR2S3Client(p.accountID, creds.AccessKeyID, creds.SecretAccessKey, creds.SessionToken))
 	} else {
 		// Tier 2: derive R2 creds from the API token. Default zero-config path.
 		akid, secret, ok := deriveR2CredsFromAPIToken(p.apiTokenID, p.apiToken)
 		if ok {
 			sensitive.Register(secret)
 			p.log.Info("Using R2 credentials derived from API token (zero-config path)")
-			p.r2s3 = newR2S3Client(p.accountID, akid, secret, "")
+			p.r2s3 = p.guardR2(newR2S3Client(p.accountID, akid, secret, ""))
 		}
 	}
 

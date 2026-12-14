@@ -20,7 +20,6 @@ import (
 	"github.com/cloudflare/cloudflare-go/v6/workers"
 
 	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/adapter"
-	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/core"
 	"github.com/aynaash/nextdeploy/v3/internal/packaging"
 	"github.com/aynaash/nextdeploy/v3/shared"
 	"github.com/aynaash/nextdeploy/v3/shared/config"
@@ -53,11 +52,8 @@ const (
 )
 
 var (
-	errCFCommitPrefixRequired   = errors.New("commit prefix is required")
-	errCFNoDeploymentForCommit  = errors.New("no Cloudflare Worker deployment found for commit")
-	errCFSecretWipeRefused      = errors.New("refusing to upload a Worker that would delete live secrets")
-	errCFSecretGuardUnavailable = errors.New("could not list the live Worker secrets, so an upload " +
-		"might strip them; fix the API access or set serverless.cloudflare.allow_secret_wipe: true to override")
+	errCFCommitPrefixRequired  = errors.New("commit prefix is required")
+	errCFNoDeploymentForCommit = errors.New("no Cloudflare Worker deployment found for commit")
 )
 
 // workerBundleArtifact is a built Worker bundle plus what the upload needs.
@@ -130,37 +126,6 @@ func companionWasmPaths(cfBlock *config.CloudflareConfig, bundlePath string) []s
 	}
 
 	return discoverCompanionWasmFiles(filepath.Dir(bundlePath))
-}
-
-// guardAgainstSecretWipe refuses an upload that would strip live secrets.
-// A Worker upload is replace-not-merge: if the incoming set omits a secret
-// currently live on the Worker, abort unless the operator opted into a wipe.
-// GetSecrets lists live names (CF never returns values). The guard fails
-// closed: only a 404 (the Worker does not exist yet, so nothing can be
-// wiped) lets the upload go ahead without the list. Any other failure (a
-// 5xx, a token without Workers Scripts read, a network error) refuses,
-// because proceeding blind is exactly the wipe the guard exists to stop.
-func (p *CloudflareProvider) guardAgainstSecretWipe(
-	ctx context.Context,
-	appName string,
-	cfBlock *config.CloudflareConfig,
-) error {
-	if cfBlock != nil && cfBlock.AllowSecretWipe {
-		return nil
-	}
-
-	live, listErr := p.GetSecrets(ctx, appName)
-	if isCFNotFound(listErr) {
-		p.log.Info("No live Worker for %s yet: no secrets to protect", appName)
-
-		return nil
-	}
-
-	if listErr != nil {
-		return fmt.Errorf("%w: %w", errCFSecretGuardUnavailable, listErr)
-	}
-
-	return refuseSecretWipe(p.pendingSecrets, live)
 }
 
 // prepareScriptMetadata builds the upload metadata and the deploy hash. The
@@ -393,15 +358,17 @@ func closeCompanionWasmFiles(files []*os.File) error {
 	return errors.Join(closeErrs...)
 }
 
-// finishComputeDeploy runs the post-upload reconciliation: release
-// bookkeeping, subdomain flags, triggers, queue consumers, workflows, state
-// persistence and edge routes.
+// finishComputeDeploy runs the post-upload reconciliation: stale secrets
+// the config asked to delete, release bookkeeping, subdomain flags,
+// triggers, queue consumers, workflows, state persistence and edge routes.
 func (p *CloudflareProvider) finishComputeDeploy(
 	ctx context.Context,
 	workerName string,
 	cfg *config.NextDeployConfig,
 	cfBlock *config.CloudflareConfig,
 ) error {
+	p.deleteStaleSecrets(ctx, cfg.App.Name)
+
 	// The new Worker (full upload, canary, or unchanged) now serves this asset
 	// version, so it's safe to record it and prune old releases.
 	p.commitPendingRelease(ctx)
@@ -768,70 +735,6 @@ func (p *CloudflareProvider) applyCronTriggers(ctx context.Context, workerName s
 	}
 
 	return nil
-}
-
-// refuseSecretWipe guards against a Worker upload that would strip live
-// secrets. CF uploads are replace-not-merge: uploading `pending` as the full
-// secret_text set removes any live secret whose name it omits. If pending drops
-// names the live Worker still has, this returns a fatal error naming the
-// at-risk secrets. No live secrets makes it a no-op. GetSecrets returns
-// map[name]"[secret]" — only the keys matter here. The operator's
-// allow_secret_wipe override is handled by guardAgainstSecretWipe, which
-// skips this check entirely.
-func refuseSecretWipe(pending, live map[string]string) error {
-	if len(live) == 0 {
-		return nil
-	}
-
-	var heldBack, gone []string
-
-	for name := range live {
-		if _, keep := pending[name]; keep {
-			continue
-		}
-
-		if core.DefaultExcluded(name) {
-			heldBack = append(heldBack, name)
-		} else {
-			gone = append(gone, name)
-		}
-	}
-
-	if len(heldBack)+len(gone) == 0 {
-		return nil
-	}
-
-	slices.Sort(heldBack)
-	slices.Sort(gone)
-
-	return fmt.Errorf("%w: %s", errCFSecretWipeRefused, secretWipeAdvice(heldBack, gone))
-}
-
-// secretWipeAdvice explains why each live secret is missing and gives the
-// safe fix first: the exact nextdeploy.yml lines that keep it. Deleting them
-// on purpose comes last.
-func secretWipeAdvice(heldBack, gone []string) string {
-	var advice strings.Builder
-
-	fmt.Fprintf(&advice, "%d live secret(s) are missing from this deploy, and an upload replaces the "+
-		"whole set.", len(heldBack)+len(gone))
-
-	if len(heldBack) > 0 {
-		fmt.Fprintf(&advice, "\n\n%s: held back by the default deploy-credential exclude. To keep "+
-			"pushing them, add to nextdeploy.yml:\n\n  secrets:\n    doppler:\n      include: [%s]\n\n"+
-			"(Better still: give the app its own narrow token, and keep the deploy token in "+
-			"`nextdeploy creds set`.)", strings.Join(heldBack, ", "), strings.Join(heldBack, ", "))
-	}
-
-	if len(gone) > 0 {
-		fmt.Fprintf(&advice, "\n\n%s: not in this deploy's secrets. Add them back to Doppler or "+
-			"secrets.files, or check secrets.doppler.exclude and secrets.doppler.only.", strings.Join(gone, ", "))
-	}
-
-	advice.WriteString("\n\nTo delete them on purpose, set serverless.cloudflare.allow_secret_wipe: true " +
-		"for one deploy.")
-
-	return advice.String()
 }
 
 func (p *CloudflareProvider) putWorkerSecret(ctx context.Context, workerName, key, value string) error {

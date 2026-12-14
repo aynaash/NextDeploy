@@ -34,6 +34,10 @@ var (
 	errProviderRequired    = errors.New(
 		"serverless.provider is required for target_type: serverless (one of: aws, cloudflare)")
 	errProviderMismatch = errors.New("provider mismatch")
+	// errDryRunDeploy is returned when a deploy is asked for in dry-run mode.
+	errDryRunDeploy = errors.New("refusing to deploy: this is a dry run (use PlanShip)")
+	// errDryRunUnsupported is returned by a dry run on a provider without one.
+	errDryRunUnsupported = errors.New("ship --dry-run is not supported for provider")
 )
 
 // New returns a new serverless provider based on the provider name.
@@ -143,6 +147,9 @@ type DeployOptions struct {
 	// Preflighted, from Preflight, carries the provider and the secret set
 	// the pre-build checks already set up, so the deploy reuses them.
 	Preflighted *Preflighted
+	// DryRun makes the provider read-only before it logs in (ship
+	// --dry-run): Preflight then PlanShip, never a deploy.
+	DryRun bool
 }
 
 // Deploy orchestrates the full serverless deployment pipeline.
@@ -168,6 +175,7 @@ func DeployWithResult(
 		CanaryPercent: 0,
 		FullAssetSync: false,
 		Preflighted:   nil,
+		DryRun:        false,
 	})
 }
 
@@ -176,6 +184,10 @@ func DeployWithResult(
 func DeployWithOptions(
 	ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload, opts DeployOptions,
 ) (*DeployResult, error) {
+	if opts.DryRun || (opts.Preflighted != nil && opts.Preflighted.dryRun) {
+		return nil, errDryRunDeploy
+	}
+
 	if opts.Preflighted != nil {
 		return deployWithProvider(ctx, opts.Preflighted.provider, cfg, meta, opts)
 	}
@@ -251,6 +263,16 @@ func deployWithProvider(
 // initProvider configures the canary split and initializes the provider,
 // which checks its credentials.
 func initProvider(ctx context.Context, provider Provider, cfg *config.NextDeployConfig, opts DeployOptions) error {
+	if opts.DryRun {
+		dry, ok := provider.(dryRunner)
+		if !ok {
+			return fmt.Errorf("%w %s yet", errDryRunUnsupported, cfg.Serverless.Provider)
+		}
+
+		// Before Initialize: it builds the clients, read-only from here on.
+		dry.EnableDryRun()
+	}
+
 	if opts.CanaryPercent > 0 {
 		setter, ok := provider.(canarySetter)
 		if !ok {

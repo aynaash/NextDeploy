@@ -66,6 +66,14 @@ Read the JSON. If it shows resources being deleted or replaced, stop and tell th
 
 ### 4. Ship
 
+On Cloudflare, see what a ship would change first. This builds and bundles but uploads and changes nothing:
+
+```bash
+nextdeploy ship --dry-run --json [-e <env>]
+```
+
+`status` is `planned` and `plan` has the diff: `secrets` (names only; `removed` are stale secrets the Worker keeps unless `removed_action` is `delete`), `bindings`, `crons`, `custom_domains`, `routes`, `d1_migrations`, `resources`, `assets` and `bundle`. A section with `known: false` couldn't be read; say so, don't call it unchanged. Show the user anything removed or deleted, and pending D1 migrations, before a production ship. On a VPS or AWS target `--dry-run` is refused (`not supported for provider ... yet`) and nothing is built or changed.
+
 Preview first, then production:
 
 ```bash
@@ -94,6 +102,8 @@ Other useful flags:
 - `--canary <1-99>` (Cloudflare): send a percentage of traffic to the new version, then run `nextdeploy promote [-e <env>]` to take it to 100%.
 - `--full-sync` (Cloudflare): check every R2 asset instead of trusting the last deploy's sync manifest. Use it if someone changed the R2 bucket outside NextDeploy, or assets are missing although `ship` said they were unchanged.
 - `-v`: verbose logs. Use only when you're debugging, because the output is long. Without it, the log ends with a recap of every warning and error; with `--json`, read `warnings` instead (it has every finding with or without `-v`).
+
+Cloudflare: a deploy never deletes a Worker secret. If `ship` warns that secrets on the live Worker are not in this deploy, tell the user which ones and why (the warning gives each one's reason and fix). Deleting them (`nextdeploy secrets unset KEY`, or `serverless.cloudflare.delete_stale_secrets: true` for one deploy) is the user's call.
 
 ### 5. Verify
 

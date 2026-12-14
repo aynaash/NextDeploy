@@ -74,6 +74,9 @@ type shipOptions struct {
 	// allowPartial is --allow-partial: with --all, skip (and report) servers
 	// that are unreachable when the deploy starts instead of refusing.
 	allowPartial bool
+	// dryRun is --dry-run: build and bundle, then print what a ship would
+	// change against the live state, changing nothing.
+	dryRun bool
 }
 
 // shipVPSTarget is the server a VPS deploy goes to: its config name (the SSH
@@ -141,6 +144,10 @@ func newShipCmd() *cobra.Command {
 	flags.BoolVar(&opts.allowPartial, "allow-partial", false,
 		"With --all: skip servers that are unreachable at the start (reported, never hidden) "+
 			"instead of refusing the deploy")
+	flags.BoolVar(&opts.dryRun, "dry-run", false,
+		"Build and bundle, then show what ship would change (secrets, bindings, crons, domains, routes, "+
+			"D1 migrations, R2 assets, bundle size) against the live state. Uploads and changes nothing. "+
+			"Cloudflare only")
 	registerExplain(cmd, shipExplanation())
 
 	return cmd
@@ -183,6 +190,10 @@ func runShip(opts shipOptions) error {
 	}
 
 	run.recordBuild(result)
+
+	if opts.dryRun {
+		return run.planBuilt(ctx, cfg, result)
+	}
 
 	telemetryTarget, err := run.deployBuilt(ctx, cfg, result)
 	if err != nil {
@@ -317,6 +328,8 @@ func (r *shipRun) checkServerFlags(cfg *config.NextDeployConfig) error {
 		return r.failf("config", "--allow-partial only applies to --all")
 	case r.opts.all && !isVPS:
 		return r.failf("config", "%v", errFleetNeedsVPS)
+	case r.opts.dryRun:
+		return r.checkDryRun(cfg)
 	case !isVPS:
 		return nil
 	}
@@ -402,6 +415,7 @@ func (r *shipRun) deployOptions(preflighted *serverless.Preflighted) serverless.
 		CanaryPercent: r.opts.canary,
 		FullAssetSync: r.opts.fullSync,
 		Preflighted:   preflighted,
+		DryRun:        r.opts.dryRun,
 	}
 }
 
@@ -910,6 +924,11 @@ func shipHandoffEvent(eventType, target, environment string) *agenttrace.Handoff
 // recordEvent appends event to the agent trace. The trace is best effort: a
 // failed write never fails the deploy, it is only logged at debug level.
 func (r *shipRun) recordEvent(event *agenttrace.HandoffEvent) {
+	// A dry run deploys nothing, so it leaves no deploy trace.
+	if r.opts.dryRun {
+		return
+	}
+
 	err := agenttrace.RecordEvent(shipTraceDir, event)
 	if err != nil {
 		r.log.Debug("could not record agent trace event %s: %v", event.Type, err)
@@ -925,7 +944,7 @@ func (r *shipRun) recordEvent(event *agenttrace.HandoffEvent) {
 func (r *shipRun) traceOutcome(
 	ctx context.Context, event *agenttrace.HandoffEvent, status string, deployErr error,
 ) {
-	if !agenttrace.DetectHandoff(shipTraceDir) {
+	if r.opts.dryRun || !agenttrace.DetectHandoff(shipTraceDir) {
 		return
 	}
 

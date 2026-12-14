@@ -196,17 +196,22 @@ func setIfEmptyCred(dst *string, value string) {
 //     queues, token verify) recover automatically.
 //   - upload (script/version multipart uploads): 15-minute timeout with
 //     0 retries so multi-MB bundle uploads never silently duplicate work.
-func newCloudflareClients(apiToken string) (mgmt, upload *cloudflare.Client) {
-	mgmt = cloudflare.NewClient(
+//
+// On a dry-run provider both send through the read-only transport. extra
+// is appended to both (tests point them at a fake API with it).
+func (p *CloudflareProvider) newCloudflareClients(
+	apiToken string, extra ...option.RequestOption,
+) (mgmt, upload *cloudflare.Client) {
+	mgmt = cloudflare.NewClient(p.sdkClientOptions(append([]option.RequestOption{
 		option.WithAPIToken(apiToken),
 		option.WithRequestTimeout(cfMgmtRequestTimeout),
 		option.WithMaxRetries(cfMgmtMaxRetries),
-	)
-	upload = cloudflare.NewClient(
+	}, extra...)...)...)
+	upload = cloudflare.NewClient(p.sdkClientOptions(append([]option.RequestOption{
 		option.WithAPIToken(apiToken),
 		option.WithRequestTimeout(cfUploadRequestTimeout),
 		option.WithMaxRetries(0),
-	)
+	}, extra...)...)...)
 
 	return mgmt, upload
 }
@@ -480,6 +485,17 @@ func (p *CloudflareProvider) resolveWorkersSubdomain(ctx context.Context) string
 	}
 
 	return ""
+}
+
+// warnDeployCredentialSecrets names each secret about to be pushed whose
+// value is this deploy's own Cloudflare credential. Values are compared in
+// memory and never logged.
+func (p *CloudflareProvider) warnDeployCredentialSecrets(secrets map[string]string) {
+	for _, name := range p.deployCredentialSecrets(secrets) {
+		p.log.Warn("Worker secret %s holds this deploy's Cloudflare credential, so the running app could "+
+			"change your account. Keep the deploy token for deploys only (`nextdeploy creds set --provider "+
+			"cloudflare`) and give the app its own narrower runtime token.", name)
+	}
 }
 
 // deployCredentialSecrets returns, sorted, the names of the secrets whose

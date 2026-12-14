@@ -43,6 +43,19 @@ secrets:
 
 ---
 
+## Where `ship` gets the secrets it pushes
+
+`ship` and `secrets sync` merge these sources. A later one wins for a key that's in more than one:
+
+1. The project-root `.env`, **only when no other source is in use**. It is usually local development config and often gitignored, so a project with Doppler, `secrets.files` or the managed store doesn't push it. The log says so and names its keys: `Not pushing the 11 key(s) in .env (...)`. To push it anyway, list it in `secrets.files`. When `.env` is the only source of a production deploy, `ship` warns and names the keys it pushes from it.
+2. The files in `secrets.files`, in order.
+3. Doppler, under `doppler run --` or with `secrets.doppler.inject_env: true`.
+4. The managed store (`nextdeploy secrets set` / `load`).
+
+Every run logs, for each source, the key names whose value came from it (never values), for example `Secrets from Doppler (24): AUTH_SECRET, ...`.
+
+---
+
 ## Commands
 
 ```bash

@@ -44,6 +44,10 @@ func newApplySliceProvider(client *cloudflare.Client, apiToken string) *Cloudfla
 		fullAssetSync:       false,
 		stubSmokePaths:      nil,
 		pendingSecrets:      nil,
+
+		staleSecretsChecked:  false,
+		staleSecretsToDelete: nil,
+		readOnly:             nil,
 	}
 }
 

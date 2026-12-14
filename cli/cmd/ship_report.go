@@ -16,6 +16,7 @@ import (
 	"github.com/aynaash/nextdeploy/v3/shared/config"
 	"github.com/aynaash/nextdeploy/v3/shared/git"
 	"github.com/aynaash/nextdeploy/v3/shared/nextbuild"
+	"github.com/aynaash/nextdeploy/v3/shared/nextcore"
 	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
 )
 
@@ -34,8 +35,8 @@ var errShipHTTPStatus = errors.New("HTTP")
 // shipReport is the single JSON object `nextdeploy ship --json` prints on
 // stdout, on success and on every failure path.
 type shipReport struct {
-	Status string `json:"status"` // "success" or "failed".
-	// Stage is where it failed: config, preflight, build, deploy, connect, upload, activate, verify.
+	Status string `json:"status"` // "success", "failed", or "planned" (--dry-run).
+	// Stage is where it failed: config, preflight, build, plan, deploy, connect, upload, activate, verify.
 	Stage string `json:"stage,omitempty"`
 	Error string `json:"error,omitempty"`
 	// Diagnostics are the build failures parsed from `next build` output
@@ -77,6 +78,12 @@ type shipReport struct {
 	// env, server, generated, or none (each build makes its own, so action
 	// IDs change on every deploy). Absent on serverless targets.
 	ActionsKey string `json:"actions_key,omitempty"`
+	// DryRun is set by `ship --dry-run`: nothing was uploaded or changed,
+	// and Status is "planned" when Plan was worked out.
+	DryRun bool `json:"dry_run,omitempty"`
+	// Plan is what the ship would change against the live state (dry run
+	// only). Its shape is serverless.ShipPlan, a stable contract.
+	Plan *serverless.ShipPlan `json:"plan,omitempty"`
 }
 
 // shipRun is the state of one `ship` invocation: its flags, its logger, the
@@ -93,6 +100,10 @@ type shipRun struct {
 	// newTraffic is the load balancer ship --all drains servers through
 	// (ingress.type: cloudflare_lb). nil means the real Cloudflare API.
 	newTraffic func(cfg *config.NextDeployConfig) (fleet.Traffic, error)
+	// planShip plans a dry run (ship --dry-run). nil means
+	// serverless.PlanShip against the real Cloudflare API.
+	planShip func(ctx context.Context, cfg *config.NextDeployConfig, meta *nextcore.NextCorePayload,
+		opts serverless.DeployOptions) (*serverless.ShipPlan, error)
 	// preflighted is what the pre-build serverless preflight checked, or
 	// nil on a VPS target. deployBuilt passes it to the serverless deploy.
 	preflighted *serverless.Preflighted
@@ -112,6 +123,7 @@ func newShipRun(ctx context.Context, opts shipOptions, log *shared.Logger) *ship
 
 		newTraffic:  nil,
 		preflighted: nil,
+		planShip:    nil,
 	}
 
 	// Collect every WARN and ERROR from here on, for the recap emit prints.
@@ -160,6 +172,8 @@ func newShipReport() shipReport {
 		CSPMode:       "",
 		Readiness:     nil,
 		ActionsKey:    "",
+		DryRun:        false,
+		Plan:          nil,
 	}
 }
 

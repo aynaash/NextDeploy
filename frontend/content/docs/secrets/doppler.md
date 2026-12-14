@@ -138,6 +138,21 @@ The rules, in order:
 4. A key in the default list above is dropped, unless you wrote its exact name in `include`. A glob like `"*"` or `"GITHUB_*"` does not opt a default-excluded key back in; you have to name it, so pushing a credential is always a deliberate choice.
 5. Every other key is pushed.
 
+### Secrets you stop pushing
+
+On Cloudflare, a deploy never deletes a Worker secret. The upload asks Cloudflare to keep the secrets it doesn't list (`keep_bindings`, as `wrangler deploy` does): the ones it pushes get the new value, the rest stay. So a key you drop from Doppler, or a deploy credential the default exclude holds back, is still on the Worker afterwards.
+
+Right after the Cloudflare login, before the build, `ship` compares the pushed set with the Worker's secret names and lists each stale one with its reason and fix:
+
+```
+2 secret(s) on the live Worker are not in this deploy. The upload keeps them, so the Worker still has them:
+  CLOUDFLARE_API_TOKEN  held back by the default deploy-credential exclude → if the app reads it, add it to secrets.doppler.include; if not, delete it: `nextdeploy secrets unset CLOUDFLARE_API_TOKEN`
+  OLD_KEY               not in this deploy's secrets → add it back to Doppler or secrets.files (check secrets.doppler.exclude/only), or delete it: `nextdeploy secrets unset OLD_KEY`
+To delete all of them on purpose: set serverless.cloudflare.delete_stale_secrets: true for one deploy, or run `nextdeploy secrets prune --apply`.
+```
+
+`serverless.cloudflare.delete_stale_secrets: true` deletes them after the upload, through Cloudflare's secrets API, so the next deploy is clean and you can remove the setting again. Each delete deploys a new version to all traffic, so during a canary (`ship --canary`) nothing is deleted; run `nextdeploy secrets unset` after `nextdeploy promote`. `allow_secret_wipe` is the old name of the setting and does the same.
+
 If `include` lists something that changes nothing (a glob, or a key that is pushed anyway), the ship warns once and names the entries. That usually means the config was written when `include` was an allowlist: rename it to `only`.
 
 ### Migrating

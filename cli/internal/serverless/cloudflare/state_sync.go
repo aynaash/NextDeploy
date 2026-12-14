@@ -67,8 +67,17 @@ func (p *CloudflareProvider) cfStateObjectKey(cfg *config.NextDeployConfig) stri
 // SyncResourceState pulls the encrypted resource manifest from R2 and merges
 // it with local state. Remote sync is enabled by setting NEXTDEPLOY_CF_STATE_KEY
 // to the same secret on each developer machine and CI runner.
+//
+// A dry run skips it: the merge writes the local state file and pushes the
+// merged manifest to R2.
 func (p *CloudflareProvider) SyncResourceState(ctx context.Context, cfg *config.NextDeployConfig) error {
 	if !p.remoteStateEnabled() {
+		return nil
+	}
+
+	if p.DryRun() {
+		p.log.Info("Dry run: not syncing the encrypted resource state with R2 (the sync writes it).")
+
 		return nil
 	}
 
@@ -304,14 +313,15 @@ func isMissingRemoteState(err error) bool {
 func (p *CloudflareProvider) loadResourceManifest(path string, keys *stateKeys) (*cfstate.Manifest, error) {
 	manifest, legacy, err := keys.load(path)
 	if err != nil {
-		if !p.remoteStateEnabled() {
+		// A dry run reads state; moving the file aside is a change.
+		if !p.remoteStateEnabled() && !p.DryRun() {
 			return p.recoverUnreadableState(path, err)
 		}
 
 		return nil, fmt.Errorf("load state %s: %w", path, err)
 	}
 
-	if legacy && keys.write != nil {
+	if legacy && keys.write != nil && !p.DryRun() {
 		err = keys.save(path, manifest)
 		if err != nil {
 			return nil, fmt.Errorf("re-encrypt local state under %s: %w", cfStateKeyEnv, err)

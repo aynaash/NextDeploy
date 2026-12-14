@@ -713,7 +713,7 @@
           "description": "Cloudflare-specific config. Ignored when Provider != \"cloudflare\". Each field maps directly to a Cloudflare API call (or a chunk of one) to keep translation from wrangler.toml mechanical.",
           "properties": {
             "allow_secret_wipe": {
-              "description": "AllowSecretWipe permits a Worker upload that carries fewer secret_text bindings than the live Worker currently has. CF uploads are replace-not-merge, so dropping a secret from the incoming set strips it from production. Default false: a would-be wipe aborts the deploy. Set true only for a deliberate teardown / secret reset.",
+              "description": "AllowSecretWipe is the old name of DeleteStaleSecrets and does the same.",
               "type": "boolean"
             },
             "bindings": {
@@ -1487,6 +1487,10 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "delete_stale_secrets": {
+              "description": "DeleteStaleSecrets deletes, after the upload, every live Worker secret this deploy does not push. An upload keeps the secrets it doesn't list (NextDeploy sends keep_bindings: [secret_text, secret_key]), so without it a secret dropped from Doppler, .env or secrets.files stays on the Worker and each ship names it as stale. Set it for one deploy to clean up, or run `nextdeploy secrets unset KEY` / `nextdeploy secrets prune --apply`. Skipped, with a warning, during a canary rollout.",
+              "type": "boolean"
             },
             "engine": {
               "default": "auto",
