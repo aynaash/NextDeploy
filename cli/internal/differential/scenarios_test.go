@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,9 +32,16 @@ const (
 
 	jobPollTries = 20
 	jobPollEvery = 500 * time.Millisecond
-	staleSettle  = 2 * time.Second
 	rateLimitN   = 70
 	jobHashChars = 16
+
+	// isrWindow is isrPage's revalidate (frontend/app/routes/isr/page.tsx).
+	isrWindow    = 30 * time.Second
+	isrPollEvery = 250 * time.Millisecond
+	cacheHit     = "HIT"
+
+	// nextCacheHeader is how selectHeaders keys x-nextjs-cache: lower case.
+	nextCacheHeader = "x-nextjs-cache"
 
 	notesPath = "/app/notes"
 	filesPath = "/app/files"
@@ -43,7 +51,8 @@ const (
 )
 
 var (
-	errNoMatch = errors.New("value not found on page")
+	errNoMatch  = errors.New("value not found on page")
+	errISRReset = errors.New("ISR reset")
 
 	isrStampRE    = regexp.MustCompile(`text-cyan-300 text-sm">([^<]+)<`)
 	labStampRE    = regexp.MustCompile(`data-lab="stamp">([^<]+)<`)
@@ -623,31 +632,127 @@ func isrTag(obs *observation) error {
 	return nil
 }
 
+// isrPath checks revalidatePath and the time window of isrPage
+// (revalidate = 30). Each step waits for the cache state it checks, seen in
+// the answers, never for a guessed time, and starts from an entry this
+// scenario rendered: whatever the build, earlier scenarios or an earlier run
+// (DIFF_REUSE=1: next start keeps its regenerations in .next) left behind
+// is dropped first.
 func isrPath(obs *observation) error {
+	err := isrReset(obs)
+	if err != nil {
+		return err
+	}
+
 	first := stampOf(obs, "first", isrPage, isrStampRE)
 	second := stampOf(obs, "second", isrPage, isrStampRE)
 
 	obs.do("revalidatePath", send(http.MethodPost, "/api/routes/revalidate", nil, "").withAccept(acceptJSON))
 
 	third := stampOf(obs, "after revalidatePath", isrPage, isrStampRE)
+	// The entry the window counts from was stored before this answer ended.
+	renderedBy := time.Now()
 	fourth := stampOf(obs, "after revalidatePath, again", isrPage, isrStampRE)
 
 	obs.fact("cached between requests", strconv.FormatBool(first == second))
 	obs.fact("changed after revalidatePath", strconv.FormatBool(second != third))
 	obs.fact("stable after regeneration", strconv.FormatBool(third == fourth))
 
-	time.Sleep(obs.side.env.isrWait)
+	time.Sleep(time.Until(renderedBy.Add(isrWindow)))
 
-	stale := stampOf(obs, "after window (stale)", isrPage, isrStampRE)
-
-	time.Sleep(staleSettle)
-
-	regenerated := stampOf(obs, "after background regeneration", isrPage, isrStampRE)
+	deadline := time.Now().Add(obs.side.env.isrWait)
+	// The first answer that is no longer a fresh hit: stale, and it starts
+	// the background regeneration.
+	stale := stampOfPolled(obs, "after window (stale)", deadline, func(prb *probe, _ string) bool {
+		return prb.Headers[nextCacheHeader] != cacheHit
+	})
+	// The first answer with the regenerated page.
+	regenerated := stampOfPolled(obs, "after background regeneration", deadline, func(_ *probe, stamp string) bool {
+		return stamp != stale
+	})
 
 	obs.fact("stale answer after window", strconv.FormatBool(fourth == stale))
 	obs.fact("regenerated after window", strconv.FormatBool(stale != regenerated))
 
 	return nil
+}
+
+// isrReset drops isrPage's cache entry and has it rendered again, without
+// recording probes: after it the side holds a fresh entry (x-nextjs-cache:
+// HIT) this run rendered.
+func isrReset(obs *observation) error {
+	res, _, err := obs.roundTrip(send(http.MethodPost, "/api/routes/revalidate", nil, "").withAccept(acceptJSON))
+	if err != nil {
+		return fmt.Errorf("ISR reset: %w", err)
+	}
+
+	err = errors.Join(drain(res), res.Body.Close())
+	if err != nil {
+		return fmt.Errorf("ISR reset: %w", err)
+	}
+
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("%w: revalidatePath answered %d", errISRReset, res.StatusCode)
+	}
+
+	deadline := time.Now().Add(obs.side.env.isrWait)
+
+	for {
+		res, _, err = obs.roundTrip(get(isrPage))
+		if err != nil {
+			return fmt.Errorf("ISR reset: %w", err)
+		}
+
+		state := res.Header.Get("X-Nextjs-Cache")
+
+		err = errors.Join(drain(res), res.Body.Close())
+		if err != nil {
+			return fmt.Errorf("ISR reset: %w", err)
+		}
+
+		if state == cacheHit {
+			return nil
+		}
+
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w: %s still answers x-nextjs-cache %q", errISRReset, isrPage, state)
+		}
+
+		time.Sleep(isrPollEvery)
+	}
+}
+
+func drain(res *http.Response) error {
+	_, err := io.Copy(io.Discard, res.Body)
+	if err != nil {
+		return fmt.Errorf("read body: %w", err)
+	}
+
+	return nil
+}
+
+// stampOfPolled requests isrPage as label until done accepts the answer or
+// the deadline passes, and keeps only that last answer as the probe: what is
+// compared is the state each side reached, not how many requests it took.
+func stampOfPolled(obs *observation, label string, deadline time.Time, done func(prb *probe, stamp string) bool) string {
+	for {
+		prb := obs.do(label, get(isrPage))
+
+		stamp := ""
+		if match := isrStampRE.FindSubmatch(obs.raw[label]); match != nil {
+			stamp = string(match[1])
+		} else {
+			prb.Facts["stamp"] = "missing"
+		}
+
+		if done(prb, stamp) || !time.Now().Before(deadline) {
+			return stamp
+		}
+
+		obs.Probes = obs.Probes[:len(obs.Probes)-1]
+
+		time.Sleep(isrPollEvery)
+	}
 }
 
 func rateLimit(obs *observation) error {
