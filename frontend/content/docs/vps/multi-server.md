@@ -78,6 +78,8 @@ key="$(openssl rand -base64 32)"
 nextdeploy secrets set --all NEXT_SERVER_ACTIONS_ENCRYPTION_KEY="$key"
 ```
 
+Your app's own secrets need nothing extra either. `ship --all` writes your `.env`, the files under `secrets.files` and your Doppler keys to every server before any of them is staged, so each one starts the release with the same values. The readiness checks run after that, so they see what the release will start with. See [Secrets on a VPS ship](/docs/secrets/overview#secrets-on-a-vps-ship).
+
 ## 4. TLS certificates
 
 With DNS pointing at several servers, each Caddy asks Let's Encrypt for the same certificate over HTTP, and the check can land on a server that didn't ask. Use a DNS challenge instead:

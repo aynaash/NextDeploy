@@ -306,6 +306,24 @@ Something else is changing that app on the server: a ship, rollback, destroy, `s
 ### `secrets sync` or `load`: `NOT replacing NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`
 Your `.env` file or Doppler has a `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY` that differs from the key the server holds (the first ship pinned it). A new key changes every Server Action ID once, so the server keeps its key; the other secrets were written. If you didn't mean to change the key, remove it from that source. To change it on purpose, run the command again with `--replace-actions-key` (and `--all` with several servers), then ship.
 
+### `ship` stops with `stage: "secrets"`: `Secrets are declared but failed to load`
+A VPS ship reads your secrets before the build, and a source you declared couldn't be read: a file under `secrets.files` that doesn't exist or doesn't parse, or a broken `.nextdeploy/.env`. Nothing was built or deployed. Fix or remove the entry and ship again. A missing `.env` at the project root is not an error. See [Secrets on a VPS ship](/docs/secrets/overview#secrets-on-a-vps-ship).
+
+### `ship` stops with `stage: "secrets"`: `secret(s) failed to sync`
+A server refused one or more secrets (the lines above name them, never their values), so nothing was uploaded to it. Check that the daemon is running (`nextdeploy status`) and that the value is valid, then ship again. To deploy without touching the server's secrets, pass `--skip-secrets`.
+
+### `secrets.doppler.runtime needs a Doppler service token`
+`runtime: true` stores a Doppler token on the server, and the token you gave is a personal, CLI or service-account token (or not a Doppler token at all). Those act as your account, so a server holding one could read every project you can see. Create a service token for the one config you deploy and set it as `DOPPLER_TOKEN`:
+
+```bash
+doppler configs tokens create vps-runtime --project my-app --config prd --plain
+```
+
+`secrets.doppler.runtime is on, but there is no Doppler service token` means `DOPPLER_TOKEN` (or `secrets.doppler.token`) is empty. Set it, or turn `runtime` off to sync the values instead. See [Doppler on a VPS](/docs/secrets/doppler#vps).
+
+### `nextdeployd on this server is too old for secrets.doppler.runtime`
+Storing the runtime token needs a daemon that can write a secret without restarting the live app. Run `nextdeploy upgrade-daemon` (`--all` with several servers), then ship again. Without `runtime`, an older daemon still works, but it restarts the running app once for each secret that changed.
+
 ### Forms fail after a deploy: `Failed to find Server Action`
 The server log shows `Failed to find Server Action "…". This request might be from an older or newer deployment.` A page opened before the deploy posted an action ID the new build doesn't have.
 

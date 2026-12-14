@@ -136,6 +136,8 @@ Serverless deploys that scale on AWS.
   - [ ] Key rotation (planned).
 - [x] **Cloud Provider Integrations**:
   - [x] Doppler dynamic secret synchronization.
+  - [x] VPS ship syncs `.env`, `secrets.files` and Doppler to every server before the release starts (merge-only, over stdin).
+  - [x] Doppler at runtime on a VPS (`secrets.doppler.runtime`), with service tokens only.
   - [x] AWS Secrets Manager Lambda Extension in-memory caching.
   - [x] Cloudflare Worker encrypted secret variables.
 - [ ] **1Password CLI Integration**:

@@ -109,28 +109,32 @@ Caddy gets and renews Let's Encrypt certificates for your app's `domain` on its 
 
 If Cloudflare DNS sits in front of the VPS, set the proxy status to "DNS only" (grey cloud) while Let's Encrypt issues the first certificate.
 
-### 5. Secrets sync (Doppler recommended, or `.env`)
-Full-stack apps need runtime environment variables and secrets: `DATABASE_URL`, `AUTH_SECRET`, `STRIPE_SECRET_KEY`, OAuth keys and so on. NextDeploy never puts `.env` files into build artifacts, so you sync secrets one of two ways:
+### 5. Secrets (Doppler recommended, or `.env`)
+Full-stack apps need runtime environment variables and secrets: `DATABASE_URL`, `AUTH_SECRET`, `STRIPE_SECRET_KEY`, OAuth keys and so on. NextDeploy never puts `.env` files into build artifacts. Instead, `nextdeploy ship` sends your secrets to each server's root-only secret store over SSH before the new release starts. It reads them from one of these:
 
-- **Option A, Doppler (recommended):** no plaintext `.env` files on disk, separate `dev`/`stg`/`prd` configs, and secrets injected into memory at deploy time:
+- **Option A, Doppler (recommended):** no plaintext `.env` files on disk, separate `dev`/`stg`/`prd` configs, and secrets held in memory at deploy time:
   ```bash
-  doppler run -- nextdeploy secrets sync
   doppler run -- nextdeploy ship
   ```
-- **Option B, a `.env` file and the local encrypted vault:** load a local `.env` file into NextDeploy's ChaCha20-Poly1305 encrypted store and sync it to the daemon on your VPS:
-  ```bash
-  nextdeploy secrets load .env.production
-  nextdeploy secrets sync
+  To have the app read Doppler itself each time it starts, add `secrets.doppler.runtime: true` and ship with a Doppler service token. See [Doppler on a VPS](/docs/secrets/doppler#vps).
+- **Option B, a `.env` file:** a `.env` at the project root is picked up on its own. List any other file, such as `.env.production`, under `secrets.files` in `nextdeploy.yml`:
+  ```yaml
+  secrets:
+    files:
+      - .env.production
   ```
-  Or set keys one at a time:
-  ```bash
-  nextdeploy secrets set DATABASE_URL="postgres://..." AUTH_SECRET="..."
-  ```
+  Then `nextdeploy ship` as usual.
+
+To change secrets on the server without a deploy, write them directly:
+```bash
+nextdeploy secrets load .env.production
+nextdeploy secrets set DATABASE_URL="postgres://..." AUTH_SECRET="..."
+```
 
 ### 6. Databases and external services
 NextDeploy runs your Next.js compute, the reverse proxy, and secrets. It does not manage database instances. If your app uses PostgreSQL, MySQL, or Redis:
 - Use a managed database (Neon, Supabase, RDS, Upstash), or run one on your server or private network.
-- Provide its connection string (`DATABASE_URL`, `REDIS_URL`, etc.) through Doppler or `nextdeploy secrets load` before you run `nextdeploy ship`.
+- Provide its connection string (`DATABASE_URL`, `REDIS_URL`, etc.) through Doppler, your `.env` or `nextdeploy secrets set`. On a VPS, `nextdeploy ship` sends it to the server before the release starts.
 
 ---
 
@@ -140,7 +144,7 @@ NextDeploy runs your Next.js compute, the reverse proxy, and secrets. It does no
   - CloudFront's ACM certificates must be requested in `us-east-1`.
 - **Standalone output:** `output: 'standalone'` in `next.config.mjs`.
 - **Access to your registrar's DNS:** you add the ACM validation CNAME records and point your domain at the generated `xxxx.cloudfront.net` distribution. Both are written to `.nextdeploy/dns.md`.
-- **Secrets sync:** sync secrets to AWS Secrets Manager with Doppler (recommended, `doppler run -- nextdeploy secrets sync`) or a `.env` file (`nextdeploy secrets load .env.production && nextdeploy secrets sync`).
+- **Secrets:** every `nextdeploy ship` pushes your `.env`, the files under `secrets.files` and Doppler keys (with `doppler run -- nextdeploy ship`, recommended) to AWS Secrets Manager. `nextdeploy secrets sync` does the same without a deploy.
 
 ---
 
@@ -149,7 +153,7 @@ NextDeploy runs your Next.js compute, the reverse proxy, and secrets. It does no
 - **Cloudflare account and user API token:** export `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs `Workers Scripts: Edit`, `Workers R2 Storage: Edit`, `Account Settings: Read`, `Zone: Read`, `DNS: Edit`, and `Cache Purge: Purge`. See [API Token Permissions](/docs/cloudflare/tokens).
 - **Standalone output:** `output: 'standalone'` in `next.config.mjs`.
 - **Domain on Cloudflare DNS:** the domain has to be a zone in your Cloudflare account so custom domains can be attached for you.
-- **Secrets sync:** sync Worker secrets with Doppler (recommended, `doppler run -- nextdeploy secrets sync`), a `.env` file (`nextdeploy secrets load .env.production`), or Cloudflare Secret Store bindings in `nextdeploy.yml`.
+- **Secrets:** every `nextdeploy ship` pushes your `.env`, the files under `secrets.files` and Doppler keys (with `doppler run -- nextdeploy ship`, recommended) as Worker secrets, or use Cloudflare Secret Store bindings in `nextdeploy.yml`. `nextdeploy secrets sync` updates them without a deploy.
 
 ---
 

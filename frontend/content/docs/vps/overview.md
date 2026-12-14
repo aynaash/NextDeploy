@@ -40,7 +40,7 @@ Before you run `nextdeploy prepare` or `nextdeploy ship` against a VPS:
 2. **A non-root `sudo` user:** for example `deploy` or `ubuntu`. `nextdeploy prepare` refuses `root` by default.
 3. **An SSH private key:** a local key (`~/.ssh/id_ed25519`, `chmod 600`) set as `key_path` in `nextdeploy.yml`, with its public key in the remote user's `~/.ssh/authorized_keys`.
 4. **DNS:** an `A` record pointing your domain at the VPS's IPv4 address, so Caddy can get a Let's Encrypt certificate.
-5. **Secrets sync:** sync runtime secrets with Doppler (recommended, `doppler run -- nextdeploy secrets sync`) or a `.env` file (`nextdeploy secrets load .env.production && nextdeploy secrets sync`).
+5. **Secrets:** `nextdeploy ship` sends your `.env`, the files under `secrets.files`, and Doppler keys (with `doppler run -- nextdeploy ship`, recommended) to the server before the new release starts. See [Secrets on a VPS ship](/docs/secrets/overview#secrets-on-a-vps-ship).
 
 The [Requirements guide](/docs/getting-started/requirements) has the setup commands.
 

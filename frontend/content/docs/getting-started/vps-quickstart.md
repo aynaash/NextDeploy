@@ -85,19 +85,17 @@ If your domain is proxied by Cloudflare (orange cloud), set `app.behind_cloudfla
 
 Create an `A` record for `@` (or your subdomain) pointing at the VPS's IPv4 address, and a `CNAME` for `www` if you want one. Caddy gets the Let's Encrypt certificate on the first HTTPS visit.
 
-## 5. Sync secrets (full-stack apps)
+## 5. Secrets (full-stack apps)
 
-If your app reads environment variables or secrets (`DATABASE_URL`, `AUTH_SECRET`, API keys), sync them before you ship:
+If your app reads environment variables or secrets (`DATABASE_URL`, `AUTH_SECRET`, API keys), `ship` sends them to the server for you, before the new release starts. It reads them from:
 
-- **Doppler (recommended):**
-  ```bash
-  doppler run -- nextdeploy secrets sync
-  ```
-- **Or from a `.env` file:**
-  ```bash
-  nextdeploy secrets load .env.production
-  nextdeploy secrets sync
-  ```
+- **a `.env` file** at the project root,
+- **other files** you list under `secrets.files` in `nextdeploy.yml` (for example `.env.production`),
+- **Doppler (recommended):** run `doppler run -- nextdeploy ship`, and your Doppler keys are synced. Deploy credentials and `NEXT_PUBLIC_*` stay out ([what gets pushed](/docs/secrets/doppler#what-gets-pushed)).
+
+Your `.env` never goes into the release itself. Ship only adds or updates keys on the server; it never deletes one. Pass `--skip-secrets` to leave the server's secrets alone. See [Secrets on a VPS ship](/docs/secrets/overview#secrets-on-a-vps-ship).
+
+To change secrets without a deploy, use `nextdeploy secrets set KEY=value`, `nextdeploy secrets load .env.production`, or `doppler run -- nextdeploy secrets sync`.
 
 ## 6. Preview and ship
 
@@ -162,10 +160,9 @@ servers:
     port: 22
 ```
 
-The server is already prepared, so skip `prepare`. Point the new domain's DNS at the server, sync this app's secrets, and ship from the second project:
+The server is already prepared, so skip `prepare`. Point the new domain's DNS at the server and ship from the second project. Ship sends this app's own secrets with it:
 
 ```bash
-nextdeploy secrets sync
 nextdeploy ship
 ```
 

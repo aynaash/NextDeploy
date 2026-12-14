@@ -21,7 +21,7 @@ related:
 - **Cloudflare account and API token:** `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`, with Workers, R2, Account Settings, Zone, DNS, and Cache Purge permissions.
 - **Standalone output:** `output: 'standalone'` in `next.config.mjs`.
 - **Domain on Cloudflare DNS:** your custom domain has to be a zone in your Cloudflare account.
-- **Secrets sync:** sync runtime secrets with Doppler (recommended, `doppler run -- nextdeploy secrets sync`), a `.env` file (`nextdeploy secrets load .env.production && nextdeploy secrets sync`), or Cloudflare Secret Store bindings.
+- **Secrets:** every `nextdeploy ship` pushes your `.env`, the files under `secrets.files` and Doppler keys (with `doppler run -- nextdeploy ship`, recommended) as Worker secrets, or use Cloudflare Secret Store bindings. `nextdeploy secrets sync` updates them without a deploy.
 
 The [Requirements guide](/docs/getting-started/requirements) has the details.
 
