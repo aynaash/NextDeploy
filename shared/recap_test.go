@@ -77,8 +77,17 @@ func TestRecapEntry(t *testing.T) {
 
 	long := strings.Repeat("é", recapMaxRunes+5)
 
-	got := recapEntry(long)
+	// The entry --json carries is whole; only the printed recap is clipped.
+	if got := recapEntry(long); got != long {
+		t.Errorf("recapEntry cut a long line to %d runes", len([]rune(got)))
+	}
+
+	got := ClipRecapEntry(long)
 	if got != strings.Repeat("é", recapMaxRunes)+"…" {
 		t.Errorf("long entry not cut at %d runes: %d runes", recapMaxRunes, len([]rune(got)))
+	}
+
+	if short := ClipRecapEntry("short"); short != "short" {
+		t.Errorf("short entry changed: %q", short)
 	}
 }

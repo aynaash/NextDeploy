@@ -102,8 +102,11 @@ func colorForLevel(level LogLevel) string {
 // Logger is a leveled, colorized logger that scrubs secrets from every
 // message. It is safe for concurrent use.
 type Logger struct {
-	mu            sync.Mutex
-	minLevel      LogLevel
+	mu       sync.Mutex
+	minLevel LogLevel
+	// followDefault makes the Logger use the process default level (see
+	// SetDefaultLevel) instead of minLevel, until SetLevel is called.
+	followDefault bool
 	logger        *log.Logger
 	showCaller    bool
 	showTimestamp bool
@@ -122,6 +125,7 @@ func New(out io.Writer, prefix string, _ int, minLevel LogLevel) *Logger {
 	return &Logger{
 		mu:            sync.Mutex{},
 		minLevel:      minLevel,
+		followDefault: false,
 		logger:        log.New(out, prefix, 0),
 		showCaller:    true,
 		showTimestamp: true,
@@ -134,9 +138,14 @@ func New(out io.Writer, prefix string, _ int, minLevel LogLevel) *Logger {
 }
 
 // DefaultLogger writes to stderr. Logs are diagnostics; stdout is reserved for
-// command output, so `nextdeploy status --json | jq` gets only JSON.
+// command output, so `nextdeploy status --json | jq` gets only JSON. Its
+// minimum level is the process default (SetDefaultLevel), read on every
+// line, so a command can quiet the package loggers made at init time.
 func DefaultLogger() *Logger {
-	return New(os.Stderr, "", 0, LevelDebug)
+	logger := New(os.Stderr, "", 0, LevelDebug)
+	logger.followDefault = true
+
+	return logger
 }
 
 // SetLevel changes the minimum level that is written.
@@ -145,6 +154,7 @@ func (l *Logger) SetLevel(level LogLevel) {
 	defer l.mu.Unlock()
 
 	l.minLevel = level
+	l.followDefault = false
 }
 
 // SetOutput redirects the logger to w.
@@ -212,6 +222,7 @@ func (l *Logger) Indent() *Logger {
 	return &Logger{
 		mu:            sync.Mutex{},
 		minLevel:      l.minLevel,
+		followDefault: l.followDefault,
 		logger:        l.logger,
 		showCaller:    l.showCaller,
 		showTimestamp: l.showTimestamp,
@@ -250,7 +261,7 @@ func (l *Logger) Log(level LogLevel, msg string, args ...any) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if level < l.minLevel {
+	if level < l.floor() {
 		return
 	}
 
@@ -325,6 +336,7 @@ func (l *Logger) WithPrefix(prefix string) *Logger {
 	newLogger := &Logger{
 		mu:            sync.Mutex{},
 		minLevel:      l.minLevel,
+		followDefault: l.followDefault,
 		logger:        log.New(l.logger.Writer(), prefix, 0),
 		showCaller:    l.showCaller,
 		showTimestamp: l.showTimestamp,
@@ -413,7 +425,7 @@ func (l *Logger) Progress(level LogLevel, current, total int, label string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if level < l.minLevel {
+	if level < l.floor() {
 		return
 	}
 
@@ -441,7 +453,17 @@ func (l *Logger) enabled(level LogLevel) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	return level >= l.minLevel
+	return level >= l.floor()
+}
+
+// floor is the minimum level written: the process default for a Logger that
+// follows it, minLevel otherwise. The caller holds l.mu.
+func (l *Logger) floor() LogLevel {
+	if l.followDefault {
+		return DefaultLevel()
+	}
+
+	return l.minLevel
 }
 
 // callerInfo returns "file:line" of the code that called Info/Warn/..., or ""

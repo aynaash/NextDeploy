@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aynaash/nextdeploy/v3/shared"
 	"github.com/aynaash/nextdeploy/v3/shared/config"
 	"github.com/aynaash/nextdeploy/v3/shared/nextcompile"
 )
@@ -127,7 +128,7 @@ func TestLogBundleTopContributors(t *testing.T) {
 	metaPath := filepath.Join(dir, "meta.json")
 	writeTestFile(t, metaPath, sampleMetafile)
 
-	logBundleTopContributors(log, metaPath, filepath.Join(dir, "worker.mjs"))
+	logBundleTopContributors(log, shared.LevelInfo, metaPath, filepath.Join(dir, "worker.mjs"))
 
 	out := buf.String()
 	for _, want := range []string{"bundle top contributors", "b.js", "60.0%"} {
@@ -137,7 +138,7 @@ func TestLogBundleTopContributors(t *testing.T) {
 	}
 
 	buf.Reset()
-	logBundleTopContributors(log, filepath.Join(dir, "absent.json"), "worker.mjs")
+	logBundleTopContributors(log, shared.LevelInfo, filepath.Join(dir, "absent.json"), "worker.mjs")
 
 	if !strings.Contains(buf.String(), "not readable") {
 		t.Errorf("missing metafile not reported: %s", buf.String())
@@ -147,7 +148,7 @@ func TestLogBundleTopContributors(t *testing.T) {
 
 	badPath := filepath.Join(dir, "bad.json")
 	writeTestFile(t, badPath, "{")
-	logBundleTopContributors(log, badPath, "worker.mjs")
+	logBundleTopContributors(log, shared.LevelInfo, badPath, "worker.mjs")
 
 	if !strings.Contains(buf.String(), "parse failed") {
 		t.Errorf("malformed metafile not reported: %s", buf.String())
