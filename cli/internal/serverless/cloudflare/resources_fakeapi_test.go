@@ -125,6 +125,7 @@ func newOfflineCFTestProvider() *CloudflareProvider {
 
 		staleSecretsChecked:  false,
 		staleSecretsToDelete: nil,
+		readOnly:             nil,
 	}
 }
 

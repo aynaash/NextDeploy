@@ -171,10 +171,39 @@ nextdeploy ship [flags]
 - `--force` / `-f`: Full rebuild even if the incremental build cache matches.
 - `--canary <1-99>`: Cloudflare only. Send this percentage of traffic to the new version, then run `nextdeploy promote`.
 - `--no-provision`: Skip creating Cloudflare resources (assumes `nextdeploy apply` already ran).
+- `--dry-run`: Cloudflare only. Builds and bundles, then prints what a ship would change against the live state, and uploads and changes nothing. See [Dry run](#dry-run-cloudflare).
 - `--server <name>`: VPS only. The server to deploy to, by `name` or `host`. Required when `nextdeploy.yml` lists more than one; checked before the build. See [Choosing a server](#choosing-a-server-vps).
 - `--all`: VPS only. Deploy one release to every server: stage on all, then switch in health-gated batches. See [Deploying to every server](#deploying-to-every-server-vps).
 - `--allow-partial`: With `--all`. Skip servers that are unreachable when the deploy starts instead of refusing. They're listed in the output and keep their old release.
 - `--verbose` / `-v`: Print streaming progress for asset uploads and deployment steps.
+
+#### Dry run (Cloudflare)
+
+`nextdeploy ship --dry-run` runs the preflight, the build and the Worker bundle like a ship, then diffs the result against what is live instead of deploying:
+
+- **Secrets**, names only: added, stale (on the Worker but not in this deploy: kept, or deleted when `delete_stale_secrets` is set) and unchanged.
+- **Bindings, cron triggers, custom domains and routes**: added, removed and unchanged. The upload replaces bindings and a `triggers` block replaces the cron schedule; ship never removes a domain or route.
+- **D1 migrations** not yet applied, and the declared resources ship would create or update (as in `nextdeploy plan`).
+- **R2 assets** to upload (the same content check ship makes before each upload) and old releases it would prune.
+- **Worker bundle** size next to the live script's, and whether its deploy hash matches the live Worker (then ship skips the upload).
+
+It only reads. The provider is made read-only before it logs in: every request it would send that isn't a read is refused before it leaves the machine, and a refused request fails the dry run. The one exception is a single `SELECT` on D1 to read the migrations table. Remote state sync is skipped. When something can't be read (a missing permission, or R2 credentials that ship would mint from `R2_PARENT_ACCESS_KEY_ID`), that part says so; it is never shown as unchanged.
+
+With `--json` the report has `status: "planned"`, `dry_run: true` and the diff under `plan`. A VPS or AWS target fails right away with `not supported for provider <name> yet` and nothing is built or changed.
+
+```text
+Secrets (names only)
+  + STRIPE_KEY
+  - OLD_TOKEN  (kept: ship leaves it in place)
+  = 12 unchanged
+D1 migrations
+  + main: 1 pending: 0003_orders.sql
+R2 assets
+  + 14 to upload, = 1203 unchanged, of 1217; release 9f2c4e1a7b3d
+Worker bundle
+  2345 KB (612 KB gzip), live 2300 KB (+45 KB)
+  ~ new deploy hash 4be0c19d2f6a: ship uploads the Worker
+```
 
 #### Uploading the release (VPS)
 

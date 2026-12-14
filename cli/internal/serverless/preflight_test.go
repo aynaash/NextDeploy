@@ -141,7 +141,7 @@ func TestDeployWithOptions_ReusesPreflight(t *testing.T) {
 	provider.resMap.WorkerURL = "https://demo.workers.dev"
 
 	opts := deployOpts(true, false, 0)
-	opts.Preflighted = &Preflighted{provider: provider, secrets: map[string]string{"FROM_PREFLIGHT": "x"}}
+	opts.Preflighted = &Preflighted{provider: provider, secrets: map[string]string{"FROM_PREFLIGHT": "x"}, dryRun: false}
 
 	_, err := DeployWithOptions(context.Background(), serverlessConfig(providerCloudflare), meta, opts)
 	if err != nil {
