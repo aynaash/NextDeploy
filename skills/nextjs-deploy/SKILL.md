@@ -182,6 +182,6 @@ If the `nextdeploy_*` MCP tools are connected, you can use them instead of the s
 2. Show the user the `title` and `body`, and `possible_duplicates` if any.
 3. Only if they approve, call again with the same arguments and `confirm: true`. The server asks them too, then files it with their `gh`, or comments on an open issue with the same fingerprint. Give the user the returned `issue_url`.
 
-`status: "gh_unavailable"` means `gh` is missing or signed out: give the user `prefilled_url` to file it in their browser. `status: "already_reported"` means this project already filed this bug: give them `issue_url` and don't report it again.
+`status: "needs_manual_filing"` means your client can't show NextDeploy's confirmation prompt (no elicitation); filing always needs it, whatever `--trust-client-approval` says. Nothing was filed: give the user `prefilled_url` to review and submit the issue themselves. `status: "gh_unavailable"` means `gh` is missing or signed out: give the user `prefilled_url` to file it in their browser. `status: "already_reported"` means this project already filed this bug: give them `issue_url` and don't report it again.
 
 In nextdeploy v1.2.1 and earlier, `plan`, `status`, `ship`, and `rollback` over MCP returned placeholder results. If `nextdeploy version` shows one of those versions, use the CLI instead.

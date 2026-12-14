@@ -15,9 +15,13 @@ import (
 // nextdeploy_report_issue lets an agent report a failure of NextDeploy's own
 // logic to github.com/aynaash/nextdeploy. It is two calls: the first returns
 // a scrubbed draft to show the user, the second (confirm=true) files it with
-// the user's own gh CLI after the server asked the user itself, exactly as
-// it does before a production change. One issue per bug per project: a
-// fingerprint already filed from this project returns the issue it went to,
+// the user's own gh CLI after the server asked the user itself through
+// elicitation. Unlike a production change, --trust-client-approval never
+// stands in for that question: the tool is not marked destructive, so a
+// client that only prompts before destructive tools would let an agent post
+// as the user unasked. A client without elicitation gets the prefilled
+// new-issue link for the user to file by hand. One issue per bug per
+// project: a fingerprint already filed from this project returns the issue it went to,
 // and an open issue with the same fingerprint gets a comment instead of a
 // duplicate.
 
@@ -41,6 +45,7 @@ const (
 	mcpReportCommented       = "commented"
 	mcpReportAlreadyReported = "already_reported"
 	mcpReportGHUnavailable   = "gh_unavailable"
+	mcpReportManualFiling    = "needs_manual_filing"
 )
 
 // Keys of the nextdeploy_report_issue result.
@@ -58,10 +63,10 @@ var (
 		"again (or nextdeploy_plan, to rule out the config) and call again with reproduced=true")
 	errMCPReportDeclined = errors.New("the user declined filing this issue in the confirmation prompt; " +
 		"nothing was sent")
-	errMCPReportCannotAsk = errors.New("refusing to file a GitHub issue: this MCP client cannot show " +
-		"NextDeploy's confirmation prompt (it did not declare elicitation), so nothing proves a person " +
-		"approved it. Give the user prefilled_url to file it themselves, or, if your client asks you " +
-		"before every tool call, they can start the server with `nextdeploy mcp --trust-client-approval`")
+	// errMCPReportCannotAsk is askUser's answer for a client that cannot be
+	// asked. fileReport checks for elicitation first and returns
+	// needs_manual_filing, so the report flow never reaches it.
+	errMCPReportCannotAsk = errors.New("this MCP client cannot show NextDeploy's confirmation prompt")
 )
 
 // mcpReportApproval is the prompt before an issue is filed.
@@ -86,7 +91,9 @@ func mcpReportIssueTool() mcpTool {
 			"possible_duplicates}: show the user the title and body. Only after they approve, call again with " +
 			"confirm=true: the server asks the user itself, then files it with their gh CLI (labels " +
 			"agent-reported, needs-triage), or comments on an open issue with the same fingerprint. Filed " +
-			"once per bug per project; without gh it returns prefilled_url for the user. Secrets, tokens, IPs, " +
+			"once per bug per project. Without gh, or when the client cannot show NextDeploy's confirmation " +
+			"prompt (no elicitation; --trust-client-approval does not apply), it files nothing and returns " +
+			"prefilled_url: give it to the user to file the issue themselves. Secrets, tokens, IPs, " +
 			"configured hosts and local paths are redacted; the server attaches the version, platform, target, " +
 			"sanitized nextdeploy.yml and the latest .nextdeploy/trace outcome.",
 		InputSchema: objSchema(map[string]any{
@@ -215,6 +222,18 @@ func (s *mcpServer) fileReport(ctx context.Context, job *mcpReportJob) (payload 
 		}, false
 	}
 
+	if !s.clientCanElicit() {
+		return map[string]any{
+			mcpKeyStatus:       mcpReportManualFiling,
+			mcpKeyPrefilledURL: job.draft.PrefilledURL,
+			mcpKeyFingerprint:  job.draft.Fingerprint,
+			mcpKeyMessage: "Nothing was filed: this MCP client cannot show NextDeploy's confirmation prompt " +
+				"(no elicitation), and filing a GitHub issue as the user always needs that prompt. Give the " +
+				"user prefilled_url: it opens the bug report form with every field filled in, for them to " +
+				"review and submit themselves.",
+		}, false
+	}
+
 	err = job.github.Ready(ctx)
 	if err != nil {
 		return map[string]any{
@@ -285,4 +304,13 @@ func (j *mcpReportJob) failure(err error) (payload any, isErr bool) {
 // mcpDefaultGitHub finds the user's gh on PATH.
 func mcpDefaultGitHub() bugreport.GitHub {
 	return bugreport.NewGitHub(exec.LookPath)
+}
+
+// clientCanElicit reports whether the client declared elicitation, so the
+// server can ask the user itself.
+func (s *mcpServer) clientCanElicit() bool {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+
+	return s.canElicit
 }

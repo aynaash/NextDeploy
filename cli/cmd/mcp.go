@@ -53,9 +53,8 @@ func newMCPCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&trustClientApproval, flagTrustClientApproval, false,
-		"Allow production changes, and filing NextDeploy bug reports, from clients that cannot show "+
-			"NextDeploy's confirmation prompt (no MCP elicitation). Use only if your client asks you before "+
-			"every tool that changes something.")
+		"Allow production changes from clients that cannot show NextDeploy's confirmation prompt "+
+			"(no MCP elicitation). Use only if your client asks you before every destructive tool.")
 
 	cmd.AddCommand(newMCPInitCmd())
 
@@ -469,7 +468,8 @@ func (s *mcpServer) handleInitialize(req *rpcRequest) {
 			"wrong generated config, a step that breaks on a valid nextdeploy.yml), never for missing " +
 			"secrets or credentials, bad DNS, network or provider outages, or the app's own build errors. " +
 			"Reproduce the failure or run nextdeploy_plan first, always show the user the draft, and pass " +
-			"confirm=true only after they approve it.",
+			"confirm=true only after they approve it. Filing always needs the server's own prompt: without " +
+			"elicitation it returns needs_manual_filing and a prefilled_url for the user.",
 	})
 }
 

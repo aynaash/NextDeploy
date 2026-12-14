@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aynaash/nextdeploy/v3/cli/internal/bugreport"
 	"github.com/aynaash/nextdeploy/v3/shared/sensitive"
@@ -69,11 +70,24 @@ func (f *reportFakeGH) sent() string {
 	return all.String()
 }
 
+// newApprovingReportServer is newReportServer for a client that declared
+// elicitation, whose user accepts every prompt.
+func newApprovingReportServer(t *testing.T, fake *reportFakeGH) *mcpServer {
+	t.Helper()
+
+	server := newReportServer(t, fake)
+	server.canElicit = true
+	approveEveryPrompt(t, server)
+
+	return server
+}
+
 // newReportServer is an MCP server whose gh is fake (nil: gh not installed)
-// and whose client cannot be asked, trusted or not.
-func newReportServer(fake *reportFakeGH, trusted bool) *mcpServer {
+// and whose client cannot be asked (no elicitation).
+func newReportServer(t *testing.T, fake *reportFakeGH) *mcpServer {
+	t.Helper()
+
 	server := newMCPServer(new(safeBuffer))
-	server.trustClientApproval = trusted
 	server.github = func() bugreport.GitHub {
 		if fake == nil {
 			return bugreport.GitHub{Run: nil}
@@ -83,6 +97,44 @@ func newReportServer(fake *reportFakeGH, trusted bool) *mcpServer {
 	}
 
 	return server
+}
+
+// mcpTestAccept is a user ticking the box and accepting the prompt.
+const mcpTestAccept = `{"action":"accept","content":{"confirm":true}}`
+
+// approveEveryPrompt answers each elicitation the server waits on with an
+// accept, as a user clicking yes would, until the test ends.
+func approveEveryPrompt(t *testing.T, server *mcpServer) {
+	t.Helper()
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		answered := map[string]bool{}
+
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+			}
+
+			server.pendingMu.Lock()
+			for requestID, reply := range server.pending {
+				if !answered[requestID] {
+					answered[requestID] = true
+
+					reply <- rpcInbound{Result: json.RawMessage(mcpTestAccept), Error: nil}
+				}
+			}
+			server.pendingMu.Unlock()
+		}
+	}()
+
+	t.Cleanup(func() { close(stop); <-done })
 }
 
 // reportProject is a project dir with a planted secret, domain and IP.
@@ -208,7 +260,7 @@ func TestMCPReportIssueDraftIsScrubbed(t *testing.T) {
 		"issue list": {`[{"number":3,"title":"bug(x)","url":"https://github.com/aynaash/nextdeploy/issues/3"}]`},
 	}}
 
-	payload, isErr := newReportServer(fake, false).runReportIssueTool(t.Context(), dir, reportArgs(false))
+	payload, isErr := newReportServer(t, fake).runReportIssueTool(t.Context(), dir, reportArgs(false))
 	if isErr {
 		t.Fatalf("draft failed: %v", payload)
 	}
@@ -230,7 +282,7 @@ func TestMCPReportIssueDraftIsScrubbed(t *testing.T) {
 }
 
 func TestMCPReportIssueDraftWithoutGH(t *testing.T) {
-	payload, isErr := newReportServer(nil, false).runReportIssueTool(t.Context(), reportProject(t), reportArgs(false))
+	payload, isErr := newReportServer(t, nil).runReportIssueTool(t.Context(), reportProject(t), reportArgs(false))
 
 	out, text := payloadMap(t, payload)
 	if isErr || out["duplicate_search"] == nil || !strings.Contains(text, "not installed") {
@@ -239,7 +291,7 @@ func TestMCPReportIssueDraftWithoutGH(t *testing.T) {
 }
 
 func TestMCPReportIssueRefusals(t *testing.T) {
-	server := newReportServer(&reportFakeGH{calls: nil, answers: map[string][]string{}}, false)
+	server := newReportServer(t, &reportFakeGH{calls: nil, answers: map[string][]string{}})
 
 	payload, isErr := server.runReportIssueTool(t.Context(), t.TempDir(), toolArgs{})
 	if !isErr {
@@ -282,7 +334,7 @@ func writeReportLedger(t *testing.T, dir, data string) {
 }
 
 func TestMCPReportIssueWithoutGHGivesTheLink(t *testing.T) {
-	payload, isErr := newReportServer(nil, true).runReportIssueTool(t.Context(), reportProject(t), reportArgs(true))
+	payload, isErr := newApprovingReportServer(t, nil).runReportIssueTool(t.Context(), reportProject(t), reportArgs(true))
 
 	out, text := payloadMap(t, payload)
 	if isErr || out[mcpKeyStatus] != mcpReportGHUnavailable ||
@@ -293,19 +345,25 @@ func TestMCPReportIssueWithoutGHGivesTheLink(t *testing.T) {
 	assertNoPlanted(t, "prefilled link", text)
 }
 
-func TestMCPReportIssueNeedsApproval(t *testing.T) {
-	fake := &reportFakeGH{calls: nil, answers: map[string][]string{}}
+// TestMCPReportIssueNeedsElicitation: filing always needs the server's own
+// prompt. A client without elicitation gets the link to file by hand, even
+// when the server was started with --trust-client-approval, and gh never runs.
+func TestMCPReportIssueNeedsElicitation(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		fake := &reportFakeGH{calls: nil, answers: map[string][]string{}}
+		server := newReportServer(t, fake)
+		server.trustClientApproval = trusted
 
-	payload, isErr := newReportServer(fake, false).runReportIssueTool(t.Context(), reportProject(t), reportArgs(true))
+		payload, isErr := server.runReportIssueTool(t.Context(), reportProject(t), reportArgs(true))
 
-	_, text := payloadMap(t, payload)
-	if !isErr || !strings.Contains(text, "cannot show") {
-		t.Errorf("client without elicitation = %s", text)
-	}
+		out, text := payloadMap(t, payload)
+		if isErr || out[mcpKeyStatus] != mcpReportManualFiling ||
+			!strings.Contains(text, `"prefilled_url":"https://github.com/aynaash/nextdeploy/issues/new?`) {
+			t.Errorf("trusted=%v, client without elicitation = %s", trusted, text)
+		}
 
-	for _, call := range fake.calls {
-		if call.args[0] == "issue" && call.args[1] != "list" {
-			t.Errorf("gh %v ran without approval", call.args)
+		if len(fake.calls) != 0 {
+			t.Errorf("trusted=%v: gh ran without the user's approval: %+v", trusted, fake.calls)
 		}
 	}
 }
@@ -316,7 +374,7 @@ func TestMCPReportIssueFilesOnce(t *testing.T) {
 		"issue list":   {"[]"},
 		"issue create": {"https://github.com/aynaash/nextdeploy/issues/41\n"},
 	}}
-	server := newReportServer(fake, true)
+	server := newApprovingReportServer(t, fake)
 
 	payload, isErr := server.runReportIssueTool(t.Context(), dir, reportArgs(true))
 
@@ -351,7 +409,7 @@ func TestMCPReportIssueCommentsOnDuplicate(t *testing.T) {
 		"issue comment": {"https://github.com/aynaash/nextdeploy/issues/12#issuecomment-5\n"},
 	}}
 
-	payload, isErr := newReportServer(fake, true).runReportIssueTool(t.Context(), reportProject(t), reportArgs(true))
+	payload, isErr := newApprovingReportServer(t, fake).runReportIssueTool(t.Context(), reportProject(t), reportArgs(true))
 
 	out, text := payloadMap(t, payload)
 	if isErr || out[mcpKeyStatus] != mcpReportCommented {
@@ -370,7 +428,7 @@ func TestMCPReportIssueCommentsOnDuplicate(t *testing.T) {
 func TestMCPReportIssueCreateFails(t *testing.T) {
 	fake := &reportFakeGH{calls: nil, answers: map[string][]string{"issue create": {"!", "!"}}}
 
-	payload, isErr := newReportServer(fake, true).runReportIssueTool(t.Context(), reportProject(t), reportArgs(true))
+	payload, isErr := newApprovingReportServer(t, fake).runReportIssueTool(t.Context(), reportProject(t), reportArgs(true))
 
 	_, text := payloadMap(t, payload)
 	if !isErr || !strings.Contains(text, "fake gh refused") || !strings.Contains(text, mcpKeyPrefilledURL) {
@@ -402,7 +460,7 @@ func TestMCPReportIssueFiledButNotRecorded(t *testing.T) {
 		"issue create": {"https://github.com/aynaash/nextdeploy/issues/50"},
 	}}
 
-	payload, isErr := newReportServer(fake, true).runReportIssueTool(t.Context(), dir, reportArgs(true))
+	payload, isErr := newApprovingReportServer(t, fake).runReportIssueTool(t.Context(), dir, reportArgs(true))
 
 	out, text := payloadMap(t, payload)
 	if isErr || out[mcpKeyStatus] != mcpReportFiled || out[mcpKeyWarnings] == nil {
