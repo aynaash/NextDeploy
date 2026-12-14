@@ -116,6 +116,9 @@ Store the token encrypted in your OS keychain:
 nextdeploy creds set --provider cloudflare
 ```
 
+### Checked before the build
+Right after the Cloudflare login, before `next build`, `ship` checks that the token can do what `nextdeploy.yml` needs: one cheap read each for Workers Scripts and R2 (every deploy), D1 and KV (when you bind or declare them), and the zone of `app.domain` on a production deploy. If the token can read its own permissions, it also checks Zone → Cache Purge, unless `cache_purge.strategy` is `none`. Each missing permission is named with the setting that needs it, and the deploy stops with `stage: "preflight"`. A check that fails for another reason (a 5xx, the network) is only a warning.
+
 ### Keep the token out of the Worker
 The deploy token is for deploys. The running Worker never needs it, and if it's one of the app's secrets, code in the app (or anyone who gets the app to run code) can change your account with it. When a secret pushed to the Worker holds the exact value of the token or R2 secret key the deploy is using, whatever it's called, `ship` warns right after the Cloudflare login, before the build. It compares the values in memory and never prints them:
 

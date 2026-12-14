@@ -10,7 +10,23 @@ import (
 	"github.com/aynaash/nextdeploy/v3/shared/config"
 )
 
-var errFakeSecretSet = errors.New("upload would delete live secrets")
+var (
+	errFakeSecretSet   = errors.New("upload would delete live secrets")
+	errFakePermissions = errors.New("token lacks D1 Edit")
+)
+
+// permissionCheckingProvider also checks its token's permissions.
+type permissionCheckingProvider struct {
+	*checkingProvider
+
+	permErr error
+}
+
+func (c *permissionCheckingProvider) CheckPermissions(_ context.Context, _ *config.NextDeployConfig) error {
+	c.record("CheckPermissions")
+
+	return c.permErr
+}
 
 // checkingProvider is a capable provider that also checks the secret set.
 type checkingProvider struct {
@@ -75,6 +91,30 @@ func TestPreflightProvider(t *testing.T) {
 			deployOpts(true, false, 0))
 		if !errors.Is(err, errFakeSecretSet) {
 			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("checks permissions after login, before the secrets", func(t *testing.T) {
+		setupProject(t)
+
+		provider := &permissionCheckingProvider{checkingProvider: newCheckingProvider(), permErr: nil}
+
+		_, err := preflightProvider(context.Background(), provider, serverlessConfig(providerCloudflare),
+			deployOpts(true, false, 0))
+		if err != nil || !slices.Equal(provider.calls, []string{"Initialize", "CheckPermissions", "CheckSecretSet"}) {
+			t.Fatalf("err = %v, calls = %v", err, provider.calls)
+		}
+	})
+
+	t.Run("a missing permission stops it", func(t *testing.T) {
+		setupProject(t)
+
+		provider := &permissionCheckingProvider{checkingProvider: newCheckingProvider(), permErr: errFakePermissions}
+
+		_, err := preflightProvider(context.Background(), provider, serverlessConfig(providerCloudflare),
+			deployOpts(true, false, 0))
+		if !errors.Is(err, errFakePermissions) || slices.Contains(provider.calls, "CheckSecretSet") {
+			t.Fatalf("err = %v, calls = %v", err, provider.calls)
 		}
 	})
 
