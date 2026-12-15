@@ -14,7 +14,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/r2"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/adapter"
 	"github.com/aynaash/nextdeploy/v3/internal/packaging"
@@ -390,51 +390,64 @@ func (p *CloudflareProvider) uploadBatch(
 
 // uploadAssetsWith runs syncAsset over assets with bounded concurrency.
 // Returns per-batch counts so the two-phase caller can log a combined
-// summary. Wait() makes the return a hard barrier.
+// summary. Wait() makes the return a hard barrier. On the first upload
+// error, errgroup cancels batchCtx so in-flight retries and queued assets
+// fail fast instead of hanging through every remaining object.
 func uploadAssetsWith(
 	ctx context.Context,
 	bucket string,
 	assets []packaging.S3Asset,
 	syncAsset r2AssetSync,
 ) (uploaded, skipped int64, err error) {
-	sem := make(chan struct{}, cfR2UploadConcurrency)
-	errs := make(chan error, len(assets))
-
-	var uploadGroup sync.WaitGroup
+	group, batchCtx := errgroup.WithContext(ctx)
+	group.SetLimit(cfR2UploadConcurrency)
 
 	var uploadedCount, skippedCount atomic.Int64
 
 	for _, asset := range assets {
-		sem <- struct{}{}
+		if batchCtx.Err() != nil {
+			break
+		}
 
-		uploadGroup.Go(func() {
-			defer func() { <-sem }()
-
-			didUpload, uploadErr := syncAsset(ctx, bucket, asset)
-			if uploadErr != nil {
-				errs <- fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
-
-				return
-			}
-
-			if didUpload {
-				uploadedCount.Add(1)
-			} else {
-				skippedCount.Add(1)
-			}
+		group.Go(func() error {
+			return syncOneAsset(batchCtx, bucket, asset, syncAsset, &uploadedCount, &skippedCount)
 		})
 	}
 
-	uploadGroup.Wait()
-	close(errs)
-
-	for e := range errs {
-		if e != nil {
-			return uploadedCount.Load(), skippedCount.Load(), e
-		}
+	err = group.Wait()
+	if err != nil {
+		return uploadedCount.Load(), skippedCount.Load(), err
 	}
 
-	return uploadedCount.Load(), skippedCount.Load(), nil
+	return uploadedCount.Load(), skippedCount.Load(), ctx.Err()
+}
+
+// syncOneAsset runs syncAsset for a single object unless ctx is already done,
+// updating the batch's uploaded/skipped counters.
+func syncOneAsset(
+	ctx context.Context,
+	bucket string,
+	asset packaging.S3Asset,
+	syncAsset r2AssetSync,
+	uploadedCount, skippedCount *atomic.Int64,
+) error {
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
+		return fmt.Errorf("upload %s: %w", asset.S3Key, ctxErr)
+	}
+
+	didUpload, uploadErr := syncAsset(ctx, bucket, asset)
+	if uploadErr != nil {
+		return fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
+	}
+
+	if didUpload {
+		uploadedCount.Add(1)
+	} else {
+		skippedCount.Add(1)
+	}
+
+	return nil
 }
 
 // ensureR2Client lazily initializes the S3-compatible R2 client (p.r2s3) used

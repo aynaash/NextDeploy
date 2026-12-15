@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
+
 	"github.com/aynaash/nextdeploy/v3/shared"
 	"github.com/aynaash/nextdeploy/v3/shared/config"
 	"github.com/aynaash/nextdeploy/v3/shared/credstore"
@@ -609,4 +611,24 @@ func TestProviderInitialize(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+func TestNewR2S3Client_DisablesDefaultChecksums(t *testing.T) {
+	client := newR2S3Client(providerTestRealAccountID, "akid", "secret", "")
+	if client == nil {
+		t.Fatal("expected non-nil S3 client")
+	}
+
+	opts := client.Options()
+	if opts.RequestChecksumCalculation != awsv2.RequestChecksumCalculationWhenRequired {
+		t.Fatalf("RequestChecksumCalculation = %v, want WhenRequired", opts.RequestChecksumCalculation)
+	}
+
+	if opts.ResponseChecksumValidation != awsv2.ResponseChecksumValidationWhenRequired {
+		t.Fatalf("ResponseChecksumValidation = %v, want WhenRequired", opts.ResponseChecksumValidation)
+	}
+
+	if !opts.UsePathStyle {
+		t.Fatal("UsePathStyle must remain true for R2")
+	}
 }

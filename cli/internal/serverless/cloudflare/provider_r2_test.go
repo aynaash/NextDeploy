@@ -1,17 +1,21 @@
 package cloudflare
 
 import (
+	"context"
 	"crypto/md5" // #nosec G501 — asserting the S3 ETag scheme, not security.
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aynaash/nextdeploy/v3/internal/packaging"
 	"github.com/aynaash/nextdeploy/v3/shared/config"
@@ -21,9 +25,10 @@ import (
 const providerTestBucket = "assets-bucket"
 
 var (
-	errProviderTestClose  = errors.New("close failed")
-	errProviderTestPrior  = errors.New("prior")
-	errProviderTestR2Gate = errors.New("api error 10042")
+	errProviderTestClose      = errors.New("close failed")
+	errProviderTestPrior      = errors.New("prior")
+	errProviderTestR2Gate     = errors.New("api error 10042")
+	errProviderTestR2Internal = errors.New("R2 500 InternalError")
 )
 
 // providerFailingCloser is an io.Closer whose Close always fails.
@@ -720,5 +725,74 @@ func TestProviderDeleteR2Prefix(t *testing.T) {
 
 	if got := fake.keys(); !slices.Equal(got, []string{providerTestBucket + "/keep/a"}) {
 		t.Fatalf("keys = %v", got)
+	}
+}
+
+func TestUploadAssetsWith_FailsFastOnError(t *testing.T) {
+	assets := make([]packaging.S3Asset, 64)
+	for i := range assets {
+		assets[i] = packaging.S3Asset{
+			LocalPath: "", S3Key: fmt.Sprintf("asset-%02d.js", i), CacheControl: "", ContentType: "",
+		}
+	}
+
+	var attempts atomic.Int64
+
+	_, _, err := uploadAssetsWith(t.Context(), providerTestBucket, assets, func(
+		ctx context.Context, _ string, _ packaging.S3Asset,
+	) (bool, error) {
+		if attempts.Add(1) == 1 {
+			return false, errProviderTestR2Internal
+		}
+
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(2 * time.Second):
+			return true, nil
+		}
+	})
+
+	if !errors.Is(err, errProviderTestR2Internal) {
+		t.Fatalf("err = %v, want %v", err, errProviderTestR2Internal)
+	}
+
+	if got := attempts.Load(); got >= int64(len(assets)) {
+		t.Fatalf("uploadAssetsWith did not fail fast: ran %d of %d assets", got, len(assets))
+	}
+}
+
+func TestUploadAssetsWith_CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	assets := []packaging.S3Asset{{LocalPath: "", S3Key: "a.js", CacheControl: "", ContentType: ""}}
+
+	var called atomic.Int64
+
+	_, _, err := uploadAssetsWith(ctx, providerTestBucket, assets, func(
+		_ context.Context, _ string, _ packaging.S3Asset,
+	) (bool, error) {
+		called.Add(1)
+
+		return true, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+
+	if called.Load() != 0 {
+		t.Fatalf("expected 0 syncAsset calls on canceled context, got %d", called.Load())
+	}
+
+	var uploaded, skipped atomic.Int64
+
+	err = syncOneAsset(ctx, providerTestBucket, assets[0], func(
+		_ context.Context, _ string, _ packaging.S3Asset,
+	) (bool, error) {
+		return true, nil
+	}, &uploaded, &skipped)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("syncOneAsset err = %v, want context.Canceled", err)
 	}
 }
