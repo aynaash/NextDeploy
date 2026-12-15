@@ -394,11 +394,17 @@ func newR2S3Client(accountID, akid, secret, sessionToken string) *s3.Client {
 
 	endpoint := fmt.Sprintf("https://%s.r2.cloudflarestorage.com", accountID)
 
+	// RequestChecksumCalculation and ResponseChecksumValidation must be set to
+	// WhenRequired for Cloudflare R2: aws-sdk-go-v2/service/s3 v1.73+ defaults
+	// to WhenSupported, which sends CRC32/aws-chunked trailing checksums on
+	// PutObject that R2's S3-compatible endpoint rejects with 500 InternalError.
 	return s3.New(s3.Options{
-		Region:       "auto",
-		BaseEndpoint: awsv2.String(endpoint),
-		Credentials:  credentials.NewStaticCredentialsProvider(akid, secret, sessionToken),
-		UsePathStyle: true,
+		Region:                     "auto",
+		BaseEndpoint:               awsv2.String(endpoint),
+		Credentials:                credentials.NewStaticCredentialsProvider(akid, secret, sessionToken),
+		UsePathStyle:               true,
+		RequestChecksumCalculation: awsv2.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: awsv2.ResponseChecksumValidationWhenRequired,
 	})
 }
 

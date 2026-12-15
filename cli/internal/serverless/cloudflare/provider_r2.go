@@ -14,7 +14,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/cloudflare/cloudflare-go/v6"
 	"github.com/cloudflare/cloudflare-go/v6/r2"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/aynaash/nextdeploy/v3/cli/internal/serverless/cloudflare/adapter"
 	"github.com/aynaash/nextdeploy/v3/internal/packaging"
@@ -390,31 +390,33 @@ func (p *CloudflareProvider) uploadBatch(
 
 // uploadAssetsWith runs syncAsset over assets with bounded concurrency.
 // Returns per-batch counts so the two-phase caller can log a combined
-// summary. Wait() makes the return a hard barrier.
+// summary. Wait() makes the return a hard barrier. On the first upload
+// error, errgroup cancels batchCtx so in-flight retries and queued assets
+// fail fast instead of hanging through every remaining object.
 func uploadAssetsWith(
 	ctx context.Context,
 	bucket string,
 	assets []packaging.S3Asset,
 	syncAsset r2AssetSync,
 ) (uploaded, skipped int64, err error) {
-	sem := make(chan struct{}, cfR2UploadConcurrency)
-	errs := make(chan error, len(assets))
-
-	var uploadGroup sync.WaitGroup
+	group, batchCtx := errgroup.WithContext(ctx)
+	group.SetLimit(cfR2UploadConcurrency)
 
 	var uploadedCount, skippedCount atomic.Int64
 
 	for _, asset := range assets {
-		sem <- struct{}{}
+		if batchCtx.Err() != nil {
+			break
+		}
 
-		uploadGroup.Go(func() {
-			defer func() { <-sem }()
+		group.Go(func() error {
+			if batchCtx.Err() != nil {
+				return nil
+			}
 
-			didUpload, uploadErr := syncAsset(ctx, bucket, asset)
+			didUpload, uploadErr := syncAsset(batchCtx, bucket, asset)
 			if uploadErr != nil {
-				errs <- fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
-
-				return
+				return fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
 			}
 
 			if didUpload {
@@ -422,16 +424,18 @@ func uploadAssetsWith(
 			} else {
 				skippedCount.Add(1)
 			}
+
+			return nil
 		})
 	}
 
-	uploadGroup.Wait()
-	close(errs)
+	err = group.Wait()
+	if err != nil {
+		return uploadedCount.Load(), skippedCount.Load(), err
+	}
 
-	for e := range errs {
-		if e != nil {
-			return uploadedCount.Load(), skippedCount.Load(), e
-		}
+	if len(assets) > 0 && ctx.Err() != nil {
+		return uploadedCount.Load(), skippedCount.Load(), ctx.Err()
 	}
 
 	return uploadedCount.Load(), skippedCount.Load(), nil
