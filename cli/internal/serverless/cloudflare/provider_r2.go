@@ -410,22 +410,7 @@ func uploadAssetsWith(
 		}
 
 		group.Go(func() error {
-			if batchCtx.Err() != nil {
-				return nil
-			}
-
-			didUpload, uploadErr := syncAsset(batchCtx, bucket, asset)
-			if uploadErr != nil {
-				return fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
-			}
-
-			if didUpload {
-				uploadedCount.Add(1)
-			} else {
-				skippedCount.Add(1)
-			}
-
-			return nil
+			return syncOneAsset(batchCtx, bucket, asset, syncAsset, &uploadedCount, &skippedCount)
 		})
 	}
 
@@ -434,11 +419,35 @@ func uploadAssetsWith(
 		return uploadedCount.Load(), skippedCount.Load(), err
 	}
 
-	if len(assets) > 0 && ctx.Err() != nil {
-		return uploadedCount.Load(), skippedCount.Load(), ctx.Err()
+	return uploadedCount.Load(), skippedCount.Load(), ctx.Err()
+}
+
+// syncOneAsset runs syncAsset for a single object unless ctx is already done,
+// updating the batch's uploaded/skipped counters.
+func syncOneAsset(
+	ctx context.Context,
+	bucket string,
+	asset packaging.S3Asset,
+	syncAsset r2AssetSync,
+	uploadedCount, skippedCount *atomic.Int64,
+) error {
+	ctxErr := ctx.Err()
+	if ctxErr != nil {
+		return fmt.Errorf("upload %s: %w", asset.S3Key, ctxErr)
 	}
 
-	return uploadedCount.Load(), skippedCount.Load(), nil
+	didUpload, uploadErr := syncAsset(ctx, bucket, asset)
+	if uploadErr != nil {
+		return fmt.Errorf("upload %s: %w", asset.S3Key, uploadErr)
+	}
+
+	if didUpload {
+		uploadedCount.Add(1)
+	} else {
+		skippedCount.Add(1)
+	}
+
+	return nil
 }
 
 // ensureR2Client lazily initializes the S3-compatible R2 client (p.r2s3) used

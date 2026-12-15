@@ -761,3 +761,38 @@ func TestUploadAssetsWith_FailsFastOnError(t *testing.T) {
 		t.Fatalf("uploadAssetsWith did not fail fast: ran %d of %d assets", got, len(assets))
 	}
 }
+
+func TestUploadAssetsWith_CanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	assets := []packaging.S3Asset{{LocalPath: "", S3Key: "a.js", CacheControl: "", ContentType: ""}}
+
+	var called atomic.Int64
+
+	_, _, err := uploadAssetsWith(ctx, providerTestBucket, assets, func(
+		_ context.Context, _ string, _ packaging.S3Asset,
+	) (bool, error) {
+		called.Add(1)
+
+		return true, nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+
+	if called.Load() != 0 {
+		t.Fatalf("expected 0 syncAsset calls on canceled context, got %d", called.Load())
+	}
+
+	var uploaded, skipped atomic.Int64
+
+	err = syncOneAsset(ctx, providerTestBucket, assets[0], func(
+		_ context.Context, _ string, _ packaging.S3Asset,
+	) (bool, error) {
+		return true, nil
+	}, &uploaded, &skipped)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("syncOneAsset err = %v, want context.Canceled", err)
+	}
+}
