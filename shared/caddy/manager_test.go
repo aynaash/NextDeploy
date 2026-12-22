@@ -212,12 +212,22 @@ func TestPatchConfig_Errors(t *testing.T) {
 
 // A closed server makes every call fail at the transport, which must be
 // reported with the operation's own prefix.
+var errTransport = errors.New("connection refused")
+
+// failingTransport fails every request before it reaches the network.
+type failingTransport struct{}
+
+func (failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errTransport
+}
+
 func TestManager_TransportErrors(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.NotFoundHandler())
-	manager := New(server.URL)
-	server.Close()
+	// Fail in the transport, not by dialing a closed server's port: a parallel
+	// test's server can be given that port and answer the call.
+	manager := New("http://caddy.invalid")
+	manager.client.Transport = failingTransport{}
 
 	ctx := context.Background()
 	cfg := &Config{Content: "x", Format: formatJSON}
