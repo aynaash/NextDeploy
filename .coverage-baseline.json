@@ -23,7 +23,6 @@
     "cli/internal/serverless/core": 99.07,
     "cmd/imgopt": 98.25,
     "cmd/revalidator": 94.2,
-    "daemon/cmd/decrypt": 100,
     "daemon/cmd/nextdeployd": 97.26,
     "daemon/internal/caddyban": 90.91,
     "daemon/internal/client": 95.95,
