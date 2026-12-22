@@ -163,7 +163,7 @@ jobs:
         # Local AWS emulator (github.com/sivchari/kumo) for the Go tests tagged
         # `kumo` and the *.kumo.test.* suites. No auth, in memory. Pinned by
         # digest; bump tag and digest together.
-        image: ghcr.io/sivchari/kumo:0.33.1@sha256:7b15ae8b6e4b0d33244a289592087991d79cd90ae880e30318bc8511ec19e86c
+        image: ghcr.io/sivchari/kumo:0.35.0@sha256:c6b2c8491900a404f3d11ce00268c6537cc7302db717ff2c2f2d9223298d92d2
         ports:
           - 4566:4566
     steps:
