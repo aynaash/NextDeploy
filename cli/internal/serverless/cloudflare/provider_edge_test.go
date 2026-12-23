@@ -114,20 +114,21 @@ func TestProviderAttachEdgeRoutes_ProductionDeclared(t *testing.T) {
 
 func TestProviderAttachEdgeRoutes_AutoAttach(t *testing.T) {
 	tests := []struct {
-		name    string
-		reply   providerFakeRoute
-		wantLog string
+		name     string
+		reply    providerFakeRoute
+		wantLog  string
+		attached bool
 	}{
-		{name: "success", reply: providerDomainOK(), wantLog: "Custom domain attached: www.example.com"},
+		{name: "success", reply: providerDomainOK(), wantLog: "Custom domain attached: www.example.com", attached: true},
 		{
 			name:    "conflict is skipped",
 			reply:   providerStatic(providerCFError(http.StatusConflict, 100117, "in use")),
-			wantLog: "Auto-attach custom domain example.com skipped",
+			wantLog: "Auto-attach custom domain example.com skipped", attached: false,
 		},
 		{
 			name:    "other failure is reported",
 			reply:   providerStatic(providerCFError(http.StatusForbidden, 10000, "denied")),
-			wantLog: "Auto-attach custom domain www.example.com failed (non-fatal)",
+			wantLog: "Auto-attach custom domain www.example.com failed (non-fatal)", attached: false,
 		},
 	}
 	for _, testCase := range tests {
@@ -138,7 +139,10 @@ func TestProviderAttachEdgeRoutes_AutoAttach(t *testing.T) {
 			cfg := newProviderTestConfig("")
 			cfg.App.Domain.Name = "example.com"
 
-			provider.attachEdgeRoutes(t.Context(), providerTestWorker, cfg, nil)
+			attached := provider.attachEdgeRoutes(t.Context(), providerTestWorker, cfg, nil)
+			if attached != testCase.attached {
+				t.Fatalf("attached = %v, want %v", attached, testCase.attached)
+			}
 
 			if !strings.Contains(logs.String(), testCase.wantLog) {
 				t.Fatalf("logs:\n%s", logs.String())

@@ -565,6 +565,10 @@ func (p *CloudflareProvider) GetResourceMap(
 	res.ProvisionedResources = p.summarizeProvisionedResources()
 	p.applyDeploymentStatus(ctx, workerName, &res)
 
+	if p.workersDevIsOff(ctx, workerName) {
+		res.WorkerURL = ""
+	}
+
 	return res, nil
 }
 
@@ -605,6 +609,22 @@ func (p *CloudflareProvider) ResolveSmokeURL(cfg *config.NextDeployConfig) strin
 	}
 
 	return p.WorkersDevURL(workerName)
+}
+
+// workersDevIsOff reports whether Cloudflare says the Worker's workers.dev
+// address is switched off, so reports don't print a dead link. When the
+// lookup fails the address is assumed to work.
+func (p *CloudflareProvider) workersDevIsOff(ctx context.Context, workerName string) bool {
+	sub, err := p.cf.Workers.Scripts.Subdomain.Get(ctx, workerName, workers.ScriptSubdomainGetParams{
+		AccountID: cloudflare.F(p.accountID),
+	})
+	if err != nil {
+		p.log.Debug("Could not read the workers.dev setting of %s: %v", workerName, err)
+
+		return false
+	}
+
+	return sub != nil && !sub.Enabled
 }
 
 func (p *CloudflareProvider) workerName(appName string) string {

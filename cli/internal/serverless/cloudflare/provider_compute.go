@@ -373,8 +373,6 @@ func (p *CloudflareProvider) finishComputeDeploy(
 	// version, so it's safe to record it and prune old releases.
 	p.commitPendingRelease(ctx)
 
-	p.reconcileWorkerSubdomain(ctx, workerName, cfBlock)
-
 	err := p.applyWorkerTriggers(ctx, workerName, cfBlock)
 	if err != nil {
 		return err
@@ -400,7 +398,10 @@ func (p *CloudflareProvider) finishComputeDeploy(
 		}
 	}
 
-	p.attachEdgeRoutes(ctx, workerName, cfg, cfBlock)
+	// workers.dev goes off only after a custom domain is attached, so a
+	// failed attach never leaves the app with no address.
+	attached := p.attachEdgeRoutes(ctx, workerName, cfg, cfBlock)
+	p.reconcileWorkerSubdomain(ctx, workerName, cfBlock, attached)
 
 	return nil
 }
@@ -758,7 +759,9 @@ func (p *CloudflareProvider) putWorkerSecret(ctx context.Context, workerName, ke
 // reconcileWorkerSubdomain sets the Worker's *.workers.dev route via
 // POST /accounts/:id/workers/scripts/:name/subdomain after upload.
 //
-// An unset `workers_dev` means enabled, as in wrangler. Cloudflare creates a
+// An unset `workers_dev` means enabled unless this deploy attached a custom
+// domain: beside one, workers.dev is a second public address that
+// the zone's WAF, rate rules and Access don't cover. Cloudflare creates a
 // Worker uploaded through the API with that route switched off, so skipping
 // the call would leave a first deploy answering every request with error
 // 1042 while the report still prints its workers.dev URL. `workers_dev:
@@ -767,8 +770,9 @@ func (p *CloudflareProvider) reconcileWorkerSubdomain(
 	ctx context.Context,
 	workerName string,
 	cfBlock *config.CloudflareConfig,
+	edgeAttached bool,
 ) {
-	enabled := true
+	enabled := !edgeAttached
 	if cfBlock != nil && cfBlock.WorkersDev != nil {
 		enabled = *cfBlock.WorkersDev
 	}
