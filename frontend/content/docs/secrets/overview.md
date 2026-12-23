@@ -1,6 +1,6 @@
 ---
 title: Secrets overview
-lede: "How secrets move from your machine to production: encrypted locally, synced to the cloud, and injected at runtime without plaintext copies."
+lede: "How secrets move from your machine to production: encrypted locally, pushed over SSH or cloud APIs, and scoped tightly at runtime."
 status: ready
 sourceRef: shared/secrets/, cli/cmd/secrets.go
 related:
@@ -19,7 +19,7 @@ Production secrets (database connection strings, Stripe API keys, OAuth client s
 1. No plaintext secrets in the repo. They are never committed to git.
 2. Authenticated encryption. Secrets stored locally or in CI/CD are encrypted with ChaCha20-Poly1305 (or AES-256-GCM), with a unique nonce each time.
 3. Each target gets secrets the narrowest way it can:
-   - VPS: secrets go into the daemon's memory and are passed to systemd processes over IPC pipes. They are never stored unencrypted in `/etc/environment` or bash history.
+   - VPS: secrets are stored root-only (`0600`) in `/opt/nextdeploy/secrets/<app>.json` and rendered atomically per release to `/opt/nextdeploy/secrets/rendered/<app>/<release-id>.env` (`0600`, `root:root`). systemd reads that file via `EnvironmentFile=` as `root` before dropping privileges to the unprivileged `nextdeploy` user, so the app process receives the variables without being able to read `/opt/nextdeploy/secrets/` on disk. Values travel over SSH stdin, never CLI args or `/etc/environment`. If you do not want static secrets on disk at all, enable `secrets.doppler.runtime: true`.
    - Cloudflare Workers: secrets are written to encrypted Worker Secret bindings through the Cloudflare API.
    - AWS: secrets are stored in AWS Secrets Manager and read into memory by the Lambda Extension.
 

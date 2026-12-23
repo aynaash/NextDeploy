@@ -60,15 +60,9 @@ When you need to take over, `nextdeploy takeover -o` prints a 20-line brief and 
 ## Databases and state
 
 ### 6. How do I run database migrations (Prisma / Drizzle / Kysely)?
-Add a pre-deploy hook in `nextdeploy.yml`:
+On a VPS, NextDeploy does not run database migrations during `nextdeploy ship` or reverse schema changes on `nextdeploy rollback` — rollbacks revert only the app process, `current` symlink, and Caddy upstream.
 
-```yaml
-hooks:
-  pre_ship:
-    - npx prisma migrate deploy
-    # or: npx drizzle-kit migrate
-```
-If a migration fails, `nextdeploy ship` stops before cutting over traffic.
+Run migrations in your CI or deploy pipeline before `nextdeploy ship` (for example `npx prisma migrate deploy` or `npx drizzle-kit migrate`), and use backward-compatible expand-and-contract migrations so an earlier release can still run cleanly if you roll back. On Cloudflare Workers with D1, NextDeploy can apply forward-only `.sql` migrations declared via `migrations_dir`.
 
 ---
 
