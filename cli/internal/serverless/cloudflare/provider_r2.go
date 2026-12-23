@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -275,6 +276,10 @@ func (p *CloudflareProvider) logR2SyncSummary(bucketName string, plan *r2SyncPla
 
 // commitPendingRelease records the now-live asset version and prunes releases
 // beyond the retention window. Called once the new Worker is serving.
+//
+// A canary prunes nothing: the version it is tested against keeps serving
+// from an older release, which repeated canaries would push out of the
+// window. The next full ship, which takes all traffic, prunes the backlog.
 func (p *CloudflareProvider) commitPendingRelease(ctx context.Context) {
 	rel := p.pendingRelease
 	p.pendingRelease = nil
@@ -283,7 +288,12 @@ func (p *CloudflareProvider) commitPendingRelease(ctx context.Context) {
 		return
 	}
 
-	p.pruneOldR2Releases(ctx, rel.bucket, rel.version, r2ReleasesRetained)
+	retain := r2ReleasesRetained
+	if p.canaryPercent > 0 && p.canaryPercent < canaryPercentCeiling {
+		retain = math.MaxInt
+	}
+
+	p.pruneOldR2Releases(ctx, rel.bucket, rel.version, retain)
 }
 
 func versionMutableAssets(assets []packaging.S3Asset, version string) []packaging.S3Asset {
