@@ -1124,3 +1124,22 @@ void test("maxAgeOf reads s-maxage, then max-age, as Next's getMaxAge; contentDi
   assert.equal(contentDisposition("bad type!", "a.png"), 'attachment; filename="a.png"');
   assert.equal(contentDisposition("INLINE", "a.png"), 'inline; filename="a.png"');
 });
+
+// ── cron and queue trigger routes ────────────────────────────────────────────
+
+void test("the optimizer never requests a cron or queue route (bug: ?url=/api/cron ran the job)", async () => {
+  stubFetch(() => img());
+  let calls = 0;
+  const loadLocal = () => {
+    calls++;
+    return Promise.resolve(img());
+  };
+  const sameHost = { ...manifest, images: { ...manifest.images, remotePatterns: [{ protocol: "https", hostname: "app.example.com" }] } };
+  for (const src of ["/api/cron", "/api/%63ron", "/API/Cron/", "/docs/api/cron", "/api/queue/jobs", "https://app.example.com/api/cron"]) {
+    const res = await handleImageRequest(imgReq(encodeURIComponent(src)), {}, sameHost, { loadLocal });
+    assert.equal(res.status, 400, src);
+  }
+  assert.equal(calls, 0);
+  assert.equal((await handleImageRequest(imgReq("/api/avatar"), {}, sameHost, { loadLocal })).status, 200);
+  assert.equal(calls, 1);
+});

@@ -74,16 +74,16 @@ Cloudflare Workers KV allows 1 write (`PUT`) per second per key, and 1,000 `PUT`
 The edge guard (`shared/nextcompile/runtime_src/guard.mjs`) handles this for you:
 - **Coalesced writes (`1,100ms` cooldown):** bursts keep incrementing a counter local to the isolate, but `kv.put` runs at most once every `1,100ms` per IP window key, through `ctx.waitUntil(...)`.
 - **KV errors aren't fatal:** a KV `429` or a transient `get`/`put` failure is logged and swallowed instead of crashing the Worker with `500 Internal Server Error`. The isolate-local count still enforces your `requests_per_minute`.
-- **Scope it to the routes that need it:** set `rate_limit.paths` and `public_paths` in `nextdeploy.yml` so static docs and RSC prefetches don't use up KV writes:
+- **Scope it to the routes that need it:** set `rate_limit.paths` and `public_paths` in `nextdeploy.yml` so static docs and RSC prefetches don't use up KV writes. Public paths skip the IP rules and the rate limit, so never list your login page there. The guard already lets visitors open `auth.login_path` without a session:
 
 ```yaml
     protection:
       enabled: true
-      public_paths: ["/", "/login", "/docs", "/docs/*"]
+      public_paths: ["/", "/docs", "/docs/*"]
       rate_limit:
         kv_binding: RATE_LIMIT
         requests_per_minute: 60
-        paths: ["/api/*", "/app/*"]
+        paths: ["/api/*", "/app/*", "/login"]
 ```
 
 ### C. HMAC-signed session cookies

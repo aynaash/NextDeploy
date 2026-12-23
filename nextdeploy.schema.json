@@ -1758,7 +1758,7 @@
                   "type": "boolean"
                 },
                 "public_paths": {
-                  "description": "PublicPaths are never guarded (globs, e.g. \"/\", \"/login\", \"/api/webhooks/*\").",
+                  "description": "PublicPaths are never guarded (globs, e.g. \"/\", \"/docs/*\", \"/api/webhooks/*\").",
                   "items": {
                     "type": "string"
                   },

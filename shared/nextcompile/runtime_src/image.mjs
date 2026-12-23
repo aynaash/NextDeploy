@@ -30,6 +30,7 @@
 // done by the network that performs the fetch.
 
 import { serveStaticFromR2, serveRootPublicFromR2 } from "./serve.mjs";
+import { isInternalTriggerPath } from "./trigger_path.mjs";
 
 // The edge cache TTL when the manifest has no images.minimumCacheTTL (it
 // comes from the build's resolved config, which always has one).
@@ -294,6 +295,11 @@ async function handle(request, env, manifest, hooks) {
     return textError(400, '"url" parameter is not allowed');
   }
   const sameOrigin = checkTarget(resolvedURL, url);
+  // The app renders a same-origin source without another pass through the
+  // Worker's fetch(), which is what refuses outside requests for these.
+  if (sameOrigin && isInternalTriggerPath(resolvedURL.pathname)) {
+    return textError(400, '"url" parameter is not allowed');
+  }
 
   // The transform's identity: the resolved source and the validated
   // parameters, never the raw query, so unknown parameters ("&r=1") can't

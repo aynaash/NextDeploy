@@ -42,7 +42,7 @@
     },
     "shared/nextcompile/runtime_src/image.mjs": {
       "lines": 98.83,
-      "branches": 95.08
+      "branches": 95.13
     },
     "shared/nextcompile/runtime_src/metadata.mjs": {
       "lines": 100,
@@ -131,6 +131,10 @@
     "shared/nextcompile/runtime_src/ssr.mjs": {
       "lines": 97.88,
       "branches": 93.26
+    },
+    "shared/nextcompile/runtime_src/trigger_path.mjs": {
+      "lines": 100,
+      "branches": 100
     }
   }
 }

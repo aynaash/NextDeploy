@@ -75,8 +75,8 @@ func TestBuildProtectionRuntime_MapsAllFields(t *testing.T) {
 		t.Errorf("deny mapping wrong: %v", runtime.Deny)
 	}
 
-	if !slices.Contains(runtime.PublicPaths, "/marketing/*") || !slices.Contains(runtime.PublicPaths, "/signin") {
-		t.Errorf("public paths missing custom/login entries: %v", runtime.PublicPaths)
+	if !slices.Contains(runtime.PublicPaths, "/marketing/*") || slices.Contains(runtime.PublicPaths, "/signin") {
+		t.Errorf("public paths must hold the custom entry and not the login path: %v", runtime.PublicPaths)
 	}
 }
 
@@ -160,10 +160,16 @@ func TestGuardPublicPaths(t *testing.T) {
 		t.Fatalf("guarded = %v, err = %v", guarded, err)
 	}
 
-	for _, want := range []string{"/_next/*", "/robots.txt", "/docs/*", "/login"} {
+	for _, want := range []string{"/_next/*", "/robots.txt", "/docs/*"} {
 		if !slices.Contains(paths, want) {
 			t.Errorf("public paths %v missing %s", paths, want)
 		}
+	}
+
+	// The Worker must see every login request, so its files are not served
+	// ahead of it.
+	if slices.Contains(paths, "/login") {
+		t.Errorf("the login path must not be public: %v", paths)
 	}
 
 	prot.Auth = nil

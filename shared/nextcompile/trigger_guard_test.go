@@ -1,6 +1,7 @@
 package nextcompile
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -39,6 +40,22 @@ func extractJSFunction(t *testing.T, src, name string) string {
 	t.Fatalf("unbalanced braces in %s", name)
 
 	return ""
+}
+
+// trigger_path.mjs repeats the templates' function for the image optimizer:
+// the two must not drift apart.
+func TestInternalTriggerPathCopiesMatch(t *testing.T) {
+	src, err := os.ReadFile("runtime_src/trigger_path.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := extractJSFunction(t, string(src), "isInternalTriggerPath")
+	for name, tmpl := range map[string]string{"legacy": entryTemplate, "nextserver": nextServerEntryTemplate} {
+		if got := extractJSFunction(t, tmpl, "isInternalTriggerPath"); got != want {
+			t.Errorf("%s: isInternalTriggerPath differs from trigger_path.mjs:\n%s", name, got)
+		}
+	}
 }
 
 // The cron/queue routes must be refused without the internal token for every

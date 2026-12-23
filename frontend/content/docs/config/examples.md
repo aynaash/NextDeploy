@@ -45,7 +45,6 @@ serverless:
       public_paths:
         - /
         - /docs/*
-        - /login
         - /api/health
       rate_limit:
         kv_binding: RATE_LIMIT

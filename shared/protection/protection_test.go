@@ -81,8 +81,11 @@ func TestBuildRuntime_AuthOverrides(t *testing.T) {
 	}
 }
 
-func TestBuildRuntime_LoginPathBecomesPublic(t *testing.T) {
+// A public path skips the IP rules and the rate limit, which the login page
+// needs most: the guard exempts it from the session check alone.
+func TestBuildRuntime_LoginPathIsNeverPublic(t *testing.T) {
 	cfg := newConfig()
+	cfg.PublicPaths = []string{"/docs", "/signin"}
 	cfg.Auth = newAuth()
 	cfg.Auth.LoginPath = "/signin"
 
@@ -91,8 +94,8 @@ func TestBuildRuntime_LoginPathBecomesPublic(t *testing.T) {
 		t.Fatalf("BuildRuntime: %v", err)
 	}
 
-	if !contains(runtime.PublicPaths, "/signin") {
-		t.Errorf("login path not auto-added to publicPaths: %v", runtime.PublicPaths)
+	if contains(runtime.PublicPaths, "/signin") || !contains(runtime.PublicPaths, "/docs") {
+		t.Errorf("only the login path must leave publicPaths: %v", runtime.PublicPaths)
 	}
 }
 

@@ -1156,3 +1156,39 @@ void test("withBasePath takes locales from the default locale and from domains w
   assert.deepEqual(out, { publicPaths: [], locales: ["en", "fr", "de-at", "de"] });
   assert.equal(withBasePath(cfg, "", { defaultLocale: "" }), cfg);
 });
+
+// --- login page and letter case ------------------------------------------------
+
+void test("runGuard: the login page skips the session check, not the IP rules or rate limit (bug: unlimited login attempts)", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = {
+    publicPaths: ["/_next/*"],
+    deny: ["6.6.6.6"],
+    auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/*"] },
+    rateLimit: { kvBinding: "RL", requestsPerMinute: 3, paths: ["/login"] },
+  };
+  const env = { AUTH_SECRET: "s3cret", RL: { get: () => Promise.resolve(null), put: () => Promise.resolve() } };
+  /** @param {string} path @param {string} ip */
+  const post = async (path, ip) =>
+    (await runGuard(new Request("https://example.com" + path, { method: "POST", headers: { "cf-connecting-ip": ip } }), env, null, cfg))?.status ?? "pass";
+
+  const attempts = [];
+  for (let i = 0; i < 5; i++) attempts.push(await post("/login", "1.1.1.1"));
+  assert.deepEqual(attempts, ["pass", "pass", "pass", 429, 429]);
+  assert.equal(await post("/login", "6.6.6.6"), 403);
+  assert.equal(await post("/account", "2.2.2.2"), 401);
+});
+
+void test("runGuard: rules match in any letter case, public paths only as written (bug: /ADMIN skipped /admin/*)", async () => {
+  /** @type {ProtectionConfig} */
+  const cfg = {
+    publicPaths: ["/Docs"],
+    auth: { secretEnv: "AUTH_SECRET", cookieName: "session", loginPath: "/login", protectedPaths: ["/Admin/*", "/docs"] },
+  };
+  /** @param {string} path */
+  const status = async (path) => (await runGuard(new Request("https://example.com" + path), { AUTH_SECRET: "s" }, null, cfg))?.status ?? "pass";
+  assert.equal(await status("/ADMIN/x"), 401);
+  assert.equal(await status("/admin/x"), 401);
+  assert.equal(await status("/Docs"), "pass");
+  assert.equal(await status("/DOCS"), 401);
+});
