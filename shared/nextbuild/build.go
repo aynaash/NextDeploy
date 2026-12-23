@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/aynaash/nextdeploy/v3/shared"
 )
@@ -129,8 +131,31 @@ func flagsForTarget(t Target) []string {
 	return nil
 }
 
+// deployCredentials returns the variables that can change the user's cloud
+// account or read the deploy state. The build runs every dependency's code
+// and needs none of them.
+func deployCredentials() []string {
+	return []string{
+		"CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "CF_API_TOKEN",
+		"R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_PARENT_ACCESS_KEY_ID",
+		"NEXTDEPLOY_CF_STATE_KEY", "NEXTDEPLOY_DNS_API_TOKEN",
+		"DOPPLER_TOKEN", "NEXTDEPLOY_DOPPLER_TOKEN",
+	}
+}
+
+// scrubDeployCredentials drops deployCredentials from env.
+func scrubDeployCredentials(env []string) []string {
+	secret := deployCredentials()
+
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+
+		return slices.Contains(secret, key)
+	})
+}
+
 func buildEnv(t Target) []string {
-	env := os.Environ()
+	env := scrubDeployCredentials(os.Environ())
 	if t == TargetCloudflareWorker {
 		env = scrubBundlerEnv(env)
 	}
