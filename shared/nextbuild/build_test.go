@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -54,6 +55,25 @@ func TestScrubBundlerEnv(t *testing.T) {
 				t.Fatalf("scrubBundlerEnv(%v) = %v, want %v", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestBuildEnvDropsDeployCredentials(t *testing.T) {
+	for _, key := range deployCredentials() {
+		t.Setenv(key, "secret")
+	}
+
+	t.Setenv("DATABASE_URL", "kept")
+
+	env := buildEnv(TargetGeneric)
+	if !slices.Contains(env, "DATABASE_URL=kept") {
+		t.Fatal("the app's own variables must reach the build")
+	}
+
+	for _, entry := range env {
+		if strings.HasSuffix(entry, "=secret") {
+			t.Errorf("deploy credential reached the build: %s", entry)
+		}
 	}
 }
 
