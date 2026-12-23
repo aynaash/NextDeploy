@@ -448,7 +448,7 @@ func TestSuggestedCloudflareBlock_ProtectionWhenAuth(t *testing.T) {
 	for _, frag := range []string{
 		"protection:",
 		"enabled: false",
-		`public_paths: ["/", "/login", "/api/health"]`,
+		`public_paths: ["/", "/api/health"]`,
 		`protected_paths: ["/app/*"]`,
 		"rate_limit:",
 		"kv_binding: RATE_LIMIT",

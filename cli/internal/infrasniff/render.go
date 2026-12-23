@@ -561,7 +561,7 @@ func protectionBlock() string {
 		"      # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:",
 		"      protection:",
 		"        enabled: false",
-		"        public_paths: [\"/\", \"/login\", \"/api/health\"]",
+		"        public_paths: [\"/\", \"/api/health\"]",
 		"        auth:",
 		"          secret_env: AUTH_SECRET",
 		"          protected_paths: [\"/app/*\"]",

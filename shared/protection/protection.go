@@ -115,9 +115,10 @@ func BuildRuntime(cfg *Config) (*Runtime, error) {
 
 	public := append(alwaysPublicPaths(), nonEmpty(cfg.PublicPaths)...)
 	if auth != nil {
-		// The login path must be public, otherwise redirecting an
-		// unauthenticated user there loops forever.
-		public = append(public, auth.LoginPath)
+		// The login page skips the session check only (guard.mjs). A public
+		// path also skips the IP rules and the rate limit, so the login path
+		// is never one, even when public_paths lists it.
+		public = slices.DeleteFunc(public, func(path string) bool { return path == auth.LoginPath })
 	}
 
 	return &Runtime{

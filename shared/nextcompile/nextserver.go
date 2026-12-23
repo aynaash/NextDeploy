@@ -623,7 +623,7 @@ function getInternalTriggerToken() {
 // pathname let "/<basePath>/api/cron", "/api/cron/" (trailingSlash) or a
 // percent-encoded path reach the handler without the internal token.
 function isInternalTriggerPath(pathname) {
-  let p = pathname;
+  let p;
   try {
     p = decodeURIComponent(pathname);
   } catch {

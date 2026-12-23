@@ -85,11 +85,11 @@ Error: KV PUT failed: 429 Too Many Requests
     cloudflare:
       protection:
         enabled: true
-        public_paths: ["/", "/login", "/docs", "/docs/*"]
+        public_paths: ["/", "/docs", "/docs/*"]
         rate_limit:
           kv_binding: RATE_LIMIT
           requests_per_minute: 60
-          paths: ["/api/*", "/app/*"]
+          paths: ["/api/*", "/app/*", "/login"]
   ```
 - Fix 2: update or rebuild the NextDeploy binary. Current builds of `shared/nextcompile/runtime_src/guard.mjs` write `kv.put` at most once every `1,100ms` per key per isolate, run writes through `ctx.waitUntil(...)`, and catch KV `429` errors so requests don't fail with a 500. Rebuild your `nextdeploy` CLI binary (`nextdeploy update` or `go build`) and re-run `nextdeploy ship`.
 

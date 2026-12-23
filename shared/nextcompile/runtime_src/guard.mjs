@@ -376,13 +376,16 @@ function allRoutesMatch(req, patterns) {
 
 /**
  * A rule applies if ANY route the request may resolve to matches it, in any
- * spelling, raw included.
+ * spelling, raw included, and in any letter case: Next matches next.config
+ * rewrites and redirects without regard to case, so /ADMIN/x can reach what
+ * a rule on "/admin/*" protects. Public paths stay case-sensitive.
  * @param {{ routes: string[][] }} req
  * @param {readonly string[] | null | undefined} patterns
  * @returns {boolean}
  */
 function anyRouteMatches(req, patterns) {
-  return req.routes.some((forms) => forms.some((f) => matchesAny(f, patterns)));
+  const lowered = patterns?.map((p) => p.toLowerCase());
+  return req.routes.some((forms) => forms.some((f) => matchesAny(f.toLowerCase(), lowered)));
 }
 
 /**
@@ -1049,8 +1052,9 @@ export async function runGuard(request, env, ctx, cfg, nowMs = Date.now()) {
   // "/%61dmin/x/%zz" skip an auth rule on "/admin/*".
   if (routes.malformed) return new Response("Bad Request", { status: 400 });
 
-  // Public paths bypass everything (also covers /_next/*, login, etc.), but
-  // only when every route the request could reach is public.
+  // Public paths bypass everything (also covers /_next/*), but only when
+  // every route the request could reach is public. The login page is not one
+  // of them: it skips the session check alone (step 3).
   if (allRoutesMatch(routes, cfg.publicPaths)) return null;
 
   const ip = clientIP(request, cfg);
@@ -1096,7 +1100,7 @@ export async function runGuard(request, env, ctx, cfg, nowMs = Date.now()) {
 
   // 3. Auth.
   const auth = cfg.auth;
-  if (auth && anyRouteMatches(routes, auth.protectedPaths)) {
+  if (auth && !allRoutesMatch(routes, [auth.loginPath]) && anyRouteMatches(routes, auth.protectedPaths)) {
     const secret = env?.[auth.secretEnv] ?? processEnv(auth.secretEnv);
     const header = request.headers.get("cookie") ?? "";
     const cookie = readCookie(header, auth.cookieName);

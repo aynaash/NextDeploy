@@ -288,7 +288,7 @@ type CFObservability struct {
 // guard. Empty/absent (or Enabled=false) means no guard is emitted.
 type CFProtection struct {
 	Enabled bool `yaml:"enabled,omitempty"`
-	// PublicPaths are never guarded (globs, e.g. "/", "/login", "/api/webhooks/*").
+	// PublicPaths are never guarded (globs, e.g. "/", "/docs/*", "/api/webhooks/*").
 	PublicPaths []string     `yaml:"public_paths,omitempty"`
 	Auth        *CFAuth      `yaml:"auth,omitempty"`
 	RateLimit   *CFRateLimit `yaml:"rate_limit,omitempty"`

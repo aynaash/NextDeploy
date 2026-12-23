@@ -1,4 +1,4 @@
-// Public route (listed in nextdeploy.yml protection.public_paths).
+// Open without a session (nextdeploy.yml protection.auth.login_path), but rate limited.
 //
 // Your auth UI/logic goes here — NextDeploy doesn't build your app. The edge
 // guard only *verifies* a session cookie on protected paths; issuing it (login,

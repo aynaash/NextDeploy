@@ -33,7 +33,7 @@ No Cloudflare resources detected — a minimal config was written.
       # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:
       protection:
         enabled: false
-        public_paths: ["/", "/login", "/api/health"]
+        public_paths: ["/", "/api/health"]
         auth:
           secret_env: AUTH_SECRET
           protected_paths: ["/app/*"]
@@ -55,7 +55,7 @@ serverless:
     # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:
     protection:
       enabled: false
-      public_paths: ["/", "/login", "/api/health"]
+      public_paths: ["/", "/api/health"]
       auth:
         secret_env: AUTH_SECRET
         protected_paths: ["/app/*"]
@@ -261,7 +261,7 @@ Auth library detected — added a disabled protection block (bind RATE_LIMIT KV 
       # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:
       protection:
         enabled: false
-        public_paths: ["/", "/login", "/api/health"]
+        public_paths: ["/", "/api/health"]
         auth:
           secret_env: AUTH_SECRET
           protected_paths: ["/app/*"]
@@ -347,7 +347,7 @@ serverless:
     # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:
     protection:
       enabled: false
-      public_paths: ["/", "/login", "/api/health"]
+      public_paths: ["/", "/api/health"]
       auth:
         secret_env: AUTH_SECRET
         protected_paths: ["/app/*"]
@@ -538,7 +538,7 @@ Auth library detected — added a disabled protection block (bind RATE_LIMIT KV 
       # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:
       protection:
         enabled: false
-        public_paths: ["/", "/login", "/api/health"]
+        public_paths: ["/", "/api/health"]
         auth:
           secret_env: AUTH_SECRET
           protected_paths: ["/app/*"]
@@ -590,7 +590,7 @@ serverless:
     # Auth library detected — bind RATE_LIMIT KV and verify cookie contract before enabling:
     protection:
       enabled: false
-      public_paths: ["/", "/login", "/api/health"]
+      public_paths: ["/", "/api/health"]
       auth:
         secret_env: AUTH_SECRET
         protected_paths: ["/app/*"]
