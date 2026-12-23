@@ -11,3 +11,26 @@ ad2d7e8ebdda15a1bfa6c0f79ab71e083ac41054:shared/sensitive/sensitive_test.go:gene
 0d8ff2cfd4204cb79334baead15582c286f69a62:cli/cmd/secrets_validate_test.go:generic-api-key:13
 0d8ff2cfd4204cb79334baead15582c286f69a62:daemon/internal/daemon/caddy_dns_test.go:generic-api-key:16
 0d8ff2cfd4204cb79334baead15582c286f69a62:cli/cmd/ship_actions_key_test.go:generic-api-key:28
+# Found by the scheduled full-history scan: the fixtures above under their squash and branch commits, plus fake
+# state keys, bench/fuzz secrets and Stripe/bearer strings for the scrubber, and public NodeSource key checksums.
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:cli/internal/serverless/cloudflare/state_keys_test.go:generic-api-key:15
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:daemon/internal/daemon/daemon_bench_test.go:generic-api-key:30
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:daemon/internal/daemon/wire_fuzz_test.go:generic-api-key:17
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:daemon/internal/prepare/prepare_scripts_test.go:generic-api-key:130
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:daemon/internal/prepare/prepare_scripts_test.go:generic-api-key:131
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:shared/sensitive/example_test.go:curl-auth-header:19
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:shared/sensitive/example_test.go:stripe-access-token:14
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:shared/sensitive/example_test.go:stripe-access-token:18
+093003d9fa22fcfcd8d6e5ba6257c9f58c1587b4:shared/sensitive/sensitive_fuzz_test.go:stripe-access-token:36
+20ab77e1e5e0b189a31a752024c4a2a96f052696:daemon/internal/daemon/wire_fuzz_test.go:generic-api-key:20
+76cae51f3c09e579abba8c59a83b6025fb3ddc90:shared/sensitive/example_test.go:curl-auth-header:19
+76cae51f3c09e579abba8c59a83b6025fb3ddc90:shared/sensitive/example_test.go:stripe-access-token:14
+76cae51f3c09e579abba8c59a83b6025fb3ddc90:shared/sensitive/example_test.go:stripe-access-token:18
+8893846087f57986048c2e44aaddeb3a0cde50e9:cli/internal/serverless/cloudflare/state_keys_test.go:generic-api-key:15
+a8ae26d7eb34b0fd519bd86c6017b8afdc83ef1a:daemon/internal/daemon/daemon_bench_test.go:generic-api-key:30
+aae1e1f9a6f139234dd6ba1942b61644bf4137ba:shared/sensitive/sensitive_fuzz_test.go:stripe-access-token:36
+b000c8568ed47422c24aafbe7c8b42c06a0f73e3:daemon/internal/prepare/prepare_scripts_test.go:generic-api-key:131
+b000c8568ed47422c24aafbe7c8b42c06a0f73e3:daemon/internal/prepare/prepare_scripts_test.go:generic-api-key:132
+bc8d5e2d7d2537090b4e4e43d490b486f56b7aba:cli/cmd/secrets_validate_test.go:generic-api-key:13
+bc8d5e2d7d2537090b4e4e43d490b486f56b7aba:cli/cmd/ship_actions_key_test.go:generic-api-key:28
+bc8d5e2d7d2537090b4e4e43d490b486f56b7aba:daemon/internal/daemon/caddy_dns_test.go:generic-api-key:16
