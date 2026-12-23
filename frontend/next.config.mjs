@@ -21,6 +21,28 @@ const nextConfig = {
       },
     ],
   },
+  // One public address: https://nextdeploy.org. The Worker also answers
+  // http:// and www., which Google indexed as separate copies of the site.
+  // Both rules name the production host, so localhost is never redirected.
+  async redirects() {
+    return [
+      {
+        source: "/:path*",
+        has: [{ type: "host", value: "www\\.nextdeploy\\.org" }],
+        destination: "https://nextdeploy.org/:path*",
+        permanent: true,
+      },
+      {
+        source: "/:path*",
+        has: [
+          { type: "host", value: "nextdeploy\\.org" },
+          { type: "header", key: "x-forwarded-proto", value: "http" },
+        ],
+        destination: "https://nextdeploy.org/:path*",
+        permanent: true,
+      },
+    ];
+  },
   async headers() {
     return [
       {

@@ -7,6 +7,10 @@ import { useEffect, useState } from 'react'
 
 import { docCategories } from '@/lib/docs-config'
 
+function categoryOf(pathname: string) {
+  return docCategories.find((c) => c.items.some((i) => i.href === pathname))?.title
+}
+
 function SidebarNav({
   pathname,
   expanded,
@@ -27,6 +31,7 @@ function SidebarNav({
           <div key={category.title}>
             <button
               onClick={() => toggle(category.title)}
+              aria-expanded={expanded.includes(category.title)}
               className="w-full flex items-center justify-between px-3 py-2 text-sm font-medium text-muted-300 hover:text-white transition-colors"
             >
               {category.title}
@@ -36,23 +41,23 @@ function SidebarNav({
               />
             </button>
 
-            {expanded.includes(category.title) && (
-              <div className="ml-2 space-y-1 mt-2">
-                {category.items.map((item) => (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={onNavigate}
-                    className={`block px-3 py-2 rounded text-sm transition-colors ${isActive(item.href)
-                        ? 'bg-brand-600/20 text-brand-400 font-medium'
-                        : 'text-muted-400 hover:text-muted-200 hover:bg-surface-800/50'
-                      }`}
-                  >
-                    {item.title}
-                  </Link>
-                ))}
-              </div>
-            )}
+            {/* Collapsed sections stay in the HTML, only hidden: crawlers do not
+                click, so links rendered on expand are links they never see. */}
+            <div hidden={!expanded.includes(category.title)} className="ml-2 space-y-1 mt-2">
+              {category.items.map((item) => (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={onNavigate}
+                  className={`block px-3 py-2 rounded text-sm transition-colors ${isActive(item.href)
+                      ? 'bg-brand-600/20 text-brand-400 font-medium'
+                      : 'text-muted-400 hover:text-muted-200 hover:bg-surface-800/50'
+                    }`}
+                >
+                  {item.title}
+                </Link>
+              ))}
+            </div>
           </div>
         ))}
       </nav>
@@ -62,7 +67,10 @@ function SidebarNav({
 
 export default function DocsSidebar() {
   const pathname = usePathname()
-  const [expanded, setExpanded] = useState<string[]>(['Getting Started'])
+  const [expanded, setExpanded] = useState<string[]>(() => {
+    const current = categoryOf(pathname)
+    return current && current !== 'Getting Started' ? ['Getting Started', current] : ['Getting Started']
+  })
   const [open, setOpen] = useState(false)
 
   const toggle = (title: string) => {
@@ -80,6 +88,8 @@ export default function DocsSidebar() {
   if (drawerPath !== pathname) {
     setDrawerPath(pathname)
     setOpen(false)
+    const current = categoryOf(pathname)
+    if (current && !expanded.includes(current)) setExpanded([...expanded, current])
   }
 
   useEffect(() => {
