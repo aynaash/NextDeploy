@@ -2,6 +2,7 @@ import Link from "next/link";
 import { CodeBlock } from "@/components/copy-button";
 import DocPrevNext from "@/components/doc-prev-next";
 import GitHubStarButton from "@/components/github-star-button";
+import { docCategories } from "@/lib/docs-config";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   AlertTriangle,
@@ -2183,6 +2184,33 @@ serverless:
               />
               {status}
             </span>
+          </div>
+        ))}
+      </div>
+
+      <hr className="border-surface-800 my-8 sm:my-10" />
+
+      {/* ─── ALL DOCS ─── */}
+      <h2 className="text-2xl sm:text-3xl font-bold text-white mb-6">All docs</h2>
+      <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-x-6 gap-y-8 mb-8 not-prose">
+        {docCategories.map((category) => (
+          <div key={category.title}>
+            <h3 className="text-sm font-semibold text-white mb-2">{category.title}</h3>
+            <ul className="space-y-1">
+              {category.items
+                .filter((item) => item.href !== "/docs")
+                .map((item) => (
+                  <li key={item.href}>
+                    <Link
+                      href={item.href}
+                      prefetch={false}
+                      className="block py-1 text-sm text-muted-400 hover:text-brand-400 transition-colors"
+                    >
+                      {item.title}
+                    </Link>
+                  </li>
+                ))}
+            </ul>
           </div>
         ))}
       </div>
