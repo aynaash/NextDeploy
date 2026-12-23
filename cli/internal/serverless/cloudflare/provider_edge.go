@@ -69,12 +69,15 @@ func firstCustomDomainHostname(cfBlock *config.CloudflareConfig) string {
 // *.workers.dev URL, and the deployment report includes the manual DNS
 // instructions as a fallback for permission-denied or rate-limited
 // cases (commonly: API token missing Workers Routes:Edit / DNS:Edit).
+//
+// It reports whether at least one custom domain is attached. A route is not
+// counted: the smoke check of a routes-only app still probes workers.dev.
 func (p *CloudflareProvider) attachEdgeRoutes(
 	ctx context.Context,
 	workerName string,
 	cfg *config.NextDeployConfig,
 	cfBlock *config.CloudflareConfig,
-) {
+) bool {
 	// Non-production environments (pr-42, staging, …) never auto-attach
 	// production app.domain.name, and only attach custom_domains / routes when
 	// explicitly configured on the environment override (which survives
@@ -83,24 +86,22 @@ func (p *CloudflareProvider) attachEdgeRoutes(
 		if hasNoExplicitEdge(cfBlock) {
 			p.log.Info("Skipping edge routes/domains — non-production environment %q", p.environment)
 
-			return
+			return false
 		}
 
-		p.attachDeclaredEdge(ctx, workerName, cfBlock, "env ")
-
-		return
+		return p.attachDeclaredEdge(ctx, workerName, cfBlock, "env ")
 	}
 
-	if cfBlock != nil {
-		p.attachDeclaredEdge(ctx, workerName, cfBlock, "")
-	}
+	attached := cfBlock != nil && p.attachDeclaredEdge(ctx, workerName, cfBlock, "")
 	// Auto-attach: when the user gave us cfg.App.Domain.Name but no explicit
 	// edge block, treat it as a Custom Domain. We attach the apex + the
 	// www subdomain so a typical "https://example.com" / "https://www.example.com"
 	// pair works out of the box. Each call is idempotent.
 	if cfg.App.Domain.Name != "" && hasNoExplicitEdge(cfBlock) {
-		p.autoAttachAppDomain(ctx, workerName, cfg.App.Domain.Name)
+		attached = p.autoAttachAppDomain(ctx, workerName, cfg.App.Domain.Name)
 	}
+
+	return attached
 }
 
 // attachDeclaredEdge attaches the explicitly declared custom domains and
@@ -110,12 +111,18 @@ func (p *CloudflareProvider) attachDeclaredEdge(
 	workerName string,
 	cfBlock *config.CloudflareConfig,
 	scope string,
-) {
+) bool {
+	attached := false
+
 	for _, domain := range cfBlock.CustomDomains {
 		err := p.ensureCustomDomain(ctx, workerName, domain, true)
 		if err != nil {
 			p.log.Warn("Failed to attach %scustom domain %s (non-fatal): %v", scope, domain.Hostname, err)
+
+			continue
 		}
+
+		attached = true
 	}
 
 	for _, route := range cfBlock.Routes {
@@ -124,6 +131,8 @@ func (p *CloudflareProvider) attachDeclaredEdge(
 			p.log.Warn("Failed to set %sworker route %s (non-fatal): %v", scope, route.Pattern, err)
 		}
 	}
+
+	return attached
 }
 
 // autoAttachAppDomain attaches the hostnames derived from app.domain.name.
@@ -133,12 +142,16 @@ func (p *CloudflareProvider) attachDeclaredEdge(
 // have a www CNAME to another host, or the apex on a different Worker.
 // On conflict we warn and point at custom_domains, which opts in to taking
 // the hostname over.
-func (p *CloudflareProvider) autoAttachAppDomain(ctx context.Context, workerName, appDomain string) {
+func (p *CloudflareProvider) autoAttachAppDomain(ctx context.Context, workerName, appDomain string) bool {
+	attached := false
+
 	for _, hostname := range autoCustomDomainHostnames(appDomain) {
 		derived := config.CFCustomDomain{Hostname: hostname, ZoneID: "", ZoneName: ""}
 
 		err := p.ensureCustomDomain(ctx, workerName, derived, false)
 		if err == nil {
+			attached = true
+
 			continue
 		}
 
@@ -161,6 +174,8 @@ func (p *CloudflareProvider) autoAttachAppDomain(ctx context.Context, workerName
 			hostname, err,
 		)
 	}
+
+	return attached
 }
 
 // autoCustomDomainHostnames returns the set of hostnames to auto-attach

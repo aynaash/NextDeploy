@@ -525,7 +525,7 @@ func TestProviderSetAndUnsetSecret(t *testing.T) {
 
 func TestProviderReconcileWorkerSubdomain(t *testing.T) {
 	subdomainKey := "POST " + providerScriptPath("/subdomain")
-	disabled, previews := false, true
+	disabled, enabled := false, true
 
 	// Regression: a Worker created through the API starts with workers.dev
 	// off, so leaving workers_dev unset must still switch the route on.
@@ -540,7 +540,7 @@ func TestProviderReconcileWorkerSubdomain(t *testing.T) {
 				})
 				provider, logs := newProviderTestProvider(t, srv)
 
-				provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, cfBlock)
+				provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, cfBlock, false)
 
 				body := string(fake.bodyOf(subdomainKey))
 				if !strings.Contains(body, `"enabled":true`) || strings.Contains(body, "previews_enabled") ||
@@ -551,6 +551,27 @@ func TestProviderReconcileWorkerSubdomain(t *testing.T) {
 		}
 	})
 
+	t.Run("an attached domain turns workers.dev off unless it is asked for", func(t *testing.T) {
+		asked := new(config.CloudflareConfig)
+		asked.WorkersDev = &enabled
+
+		for want, cfBlock := range map[string]*config.CloudflareConfig{
+			`"enabled":false`: nil,
+			`"enabled":true`:  asked,
+		} {
+			fake, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
+				subdomainKey: providerStatic(providerCFOK(map[string]any{"enabled": true})),
+			})
+			provider, _ := newProviderTestProvider(t, srv)
+
+			provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, cfBlock, true)
+
+			if body := string(fake.bodyOf(subdomainKey)); !strings.Contains(body, want) {
+				t.Fatalf("body = %s, want %s", body, want)
+			}
+		}
+	})
+
 	t.Run("explicit flags are sent", func(t *testing.T) {
 		fake, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
 			subdomainKey: providerStatic(providerCFOK(map[string]any{"enabled": false, "previews_enabled": true})),
@@ -558,9 +579,9 @@ func TestProviderReconcileWorkerSubdomain(t *testing.T) {
 		provider, logs := newProviderTestProvider(t, srv)
 		cfBlock := new(config.CloudflareConfig)
 		cfBlock.WorkersDev = &disabled
-		cfBlock.PreviewURLs = &previews
+		cfBlock.PreviewURLs = &enabled
 
-		provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, cfBlock)
+		provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, cfBlock, false)
 
 		body := string(fake.bodyOf(subdomainKey))
 		if !strings.Contains(body, `"enabled":false`) || !strings.Contains(body, `"previews_enabled":true`) ||
@@ -573,9 +594,9 @@ func TestProviderReconcileWorkerSubdomain(t *testing.T) {
 		_, srv := newProviderFakeCF(t, nil)
 		provider, logs := newProviderTestProvider(t, srv)
 		cfBlock := new(config.CloudflareConfig)
-		cfBlock.PreviewURLs = &previews
+		cfBlock.PreviewURLs = &enabled
 
-		provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, cfBlock)
+		provider.reconcileWorkerSubdomain(t.Context(), providerTestWorker, cfBlock, false)
 
 		if !strings.Contains(logs.String(), "Failed to update workers.dev/preview_urls") {
 			t.Fatalf("logs:\n%s", logs.String())

@@ -370,6 +370,29 @@ func TestProviderGetResourceMap(t *testing.T) {
 	}
 }
 
+// A switched-off workers.dev address answers nothing, so reports must not
+// print it.
+func TestProviderGetResourceMap_OmitsDisabledWorkersDevURL(t *testing.T) {
+	const url = "https://app-production.team.workers.dev"
+
+	for enabled, want := range map[bool]string{true: url, false: ""} {
+		_, srv := newProviderFakeCF(t, map[string]providerFakeRoute{
+			"GET " + providerScriptPath("/subdomain"): providerStatic(providerCFOK(map[string]any{"enabled": enabled})),
+		})
+		provider, _ := newProviderTestProvider(t, srv)
+		provider.workersSubdomain = "team"
+
+		res, err := provider.GetResourceMap(t.Context(), newProviderTestConfig(""))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if res.WorkerURL != want {
+			t.Errorf("workers.dev enabled=%v: WorkerURL = %q, want %q", enabled, res.WorkerURL, want)
+		}
+	}
+}
+
 // R2 keeps only the latest r2ReleasesRetained builds, so a rollback to a
 // version whose build was pruned would serve pages from deleted objects.
 func TestProviderRollback_RefusesPrunedAssets(t *testing.T) {
