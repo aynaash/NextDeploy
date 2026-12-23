@@ -572,6 +572,36 @@ func TestProviderCommitPendingReleasePrunes(t *testing.T) {
 	}
 }
 
+// Canaries leave the stable version on an older release, so they must not
+// push it out of the retention window; the next full ship prunes.
+func TestProviderCommitPendingRelease_CanaryPrunesNothing(t *testing.T) {
+	fake, client := newProviderFakeR2(t)
+	provider, _ := newProviderTestProvider(t, nil)
+	provider.r2s3 = client
+
+	stable := providerTestBucket + "/" + mutableAssetPrefix + "stable/index.html"
+	fake.put(stable, []byte("live"))
+	fake.put(providerTestBucket+"/"+r2ReleasesIndexKey, []byte(`["stable"]`))
+
+	ship := func(version string, canaryPercent int) bool {
+		provider.canaryPercent = canaryPercent
+		provider.pendingRelease = &pendingR2Release{bucket: providerTestBucket, version: version}
+		provider.commitPendingRelease(t.Context())
+
+		return slices.Contains(fake.keys(), stable)
+	}
+
+	for _, version := range []string{"c1", "c2", "c3", "c4", "c5", "c6"} {
+		if !ship(version, 10) {
+			t.Fatalf("canary %s pruned the stable release", version)
+		}
+	}
+
+	if ship("full", 0) {
+		t.Fatal("a full ship must prune the backlog")
+	}
+}
+
 // providerEnvBucketKey is the fake-CF route key for the env asset bucket.
 func providerEnvBucketKey(t *testing.T, cfg *config.NextDeployConfig) string {
 	t.Helper()
